@@ -16,6 +16,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -70,13 +71,7 @@ func createManager(cfg config.Configuration) (manager.Manager, error) {
 		options.Cache.SyncPeriod = &cfg.CacheResyncPeriod
 	}
 
-	var clusterCfg *rest.Config
-	var err error
-	if cfg.Kubeconfig != "" {
-		clusterCfg, err = getKubeconfigFromString(cfg.Kubeconfig)
-	} else {
-		clusterCfg, err = ctlr.GetConfig()
-	}
+	clusterCfg, err := resolveClusterConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +87,26 @@ func createManager(cfg config.Configuration) (manager.Manager, error) {
 
 func getKubeconfigFromString(kubeconfigString string) (*rest.Config, error) {
 	return clientcmd.RESTConfigFromKubeConfig([]byte(kubeconfigString))
+}
+
+// resolveClusterConfig resolves *rest.Config from the configuration:
+// 1. If cfg.RestConfig is set, it returns it.
+// 2. If cfg.Kubeconfig is set, it returns the *rest.Config created from the Kubeconfig.
+// 3. If neither RestConfig nor Kubeconfig is set, it returns controller-runtime.GetConfig()
+//
+// if both cfg.RestConfig and cfg.Kubeconfig are set, it returns an error.
+// controller-runtime.GetConfig() can also return an error.
+func resolveClusterConfig(cfg config.Configuration) (*rest.Config, error) {
+	if cfg.RestConfig != nil && cfg.Kubeconfig != "" {
+		return nil, errors.New("cannot set both RestConfig and Kubeconfig")
+	}
+	if cfg.RestConfig != nil {
+		return cfg.RestConfig, nil
+	}
+	if cfg.Kubeconfig != "" {
+		return getKubeconfigFromString(cfg.Kubeconfig)
+	}
+	return ctlr.GetConfig()
 }
 
 func getMetricsOptions(cfg config.MetricsConfig) metricsserver.Options {

@@ -26,21 +26,8 @@ import (
 
 	"github.com/lmittmann/tint"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 )
-
-// func getConfig() (*rest.Config, error) {
-// 	kubeconfig := os.Getenv("PROBER_KUBECONFIG")
-// 	if len(kubeconfig) > 0 {
-// 		return clientcmd.BuildConfigFromFlags("", kubeconfig)
-// 	}
-
-// 	kubeconfig = os.Getenv("KUBECONFIG")
-// 	if len(kubeconfig) > 0 {
-// 		return clientcmd.BuildConfigFromFlags("", kubeconfig)
-// 	}
-
-// 	return config.GetConfig()
-// }
 
 type GateConfigOptions []func(c *Configuration) error
 
@@ -62,6 +49,9 @@ type Configuration struct {
 	// Default will be json
 	LogHandlerType logging.LogHandlerType
 	Kubeconfig     string
+	// RestConfig is an optional pre-built *rest.Config.
+	// NOTE: setting both RestConfig and Kubeconfig will cause resolveClusterConfig to return an error.
+	RestConfig *rest.Config
 	// ControllerName is the name of this controller.
 	ControllerName string
 	// HugServiceLabelKey is the label key used to identify the HUG Kubernetes service.
