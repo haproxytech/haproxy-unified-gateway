@@ -49,15 +49,27 @@ type Configuration struct {
 	// Default will be json
 	LogHandlerType logging.LogHandlerType
 	Kubeconfig     string
+
 	// RestConfig is an optional pre-built *rest.Config.
 	// NOTE: setting both RestConfig and Kubeconfig will cause resolveClusterConfig to return an error.
 	RestConfig *rest.Config
+
 	// ControllerName is the name of this controller.
+	// Controller will manage gateway with the same whose class has the same gatewayclasses.spec.controllerName
 	ControllerName string
+
 	// HugServiceLabelKey is the label key used to identify the HUG Kubernetes service.
 	HugServiceLabelKey string
+
 	// HugServiceLabelVal is the label value used to identify the HUG Kubernetes service.
 	HugServiceLabelVal string
+
+	// InstanceID is the ID of this instance of the operator.
+	// Note: when registering controllers, the controller names must be built WithInstanceID. In case several instance of
+	// HUG lib are instanced, in the same project, the controller names must be unique because it's used for metric labels.
+	// Therefore it must be steady to avoid creating a new time series.
+	InstanceID string
+
 	// LeaderElectionConfig contains the configuration for leader election.
 	LeaderElectionConfig LeaderElectionConfig
 	// Namespaces is a list of namespaces to watch.
@@ -84,6 +96,17 @@ type Configuration struct {
 	CacheResyncPeriod time.Duration
 	// InitialStructuredHaproxyConfOK bool
 	InitialStructuredHaproxyConfOK bool
+}
+
+// WithInstanceID prepend the provided name to the InstanceID if it exists; otherwise, it returns the name as-is.
+// Note: this function must be used when registering controllers. In case several instance of HUG lib are instanced,
+// in the same project, the controller name must be unique because it's used for metrics.
+func (o *Configuration) WithInstanceID(name string) string {
+	if o.InstanceID != "" {
+		return o.InstanceID + "_" + name
+	} else {
+		return name
+	}
 }
 
 // ControllerPodConfig contains information about this Pod.
