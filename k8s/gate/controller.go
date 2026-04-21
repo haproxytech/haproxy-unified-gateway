@@ -915,7 +915,7 @@ func registerControllers(ctx context.Context, extractGVK utilsk8s.ExtractGVK, cf
 			ctx:        ctx,
 			logger:     cfg.Logger,
 			objectType: registerConfig.objectType,
-			name:       registerConfig.name,
+			name:       cfg.WithInstanceID(registerConfig.name), // prefix name of the controller with instance ID if defined. needed for multi-instance deployments (eg fusion)
 			mgr:        mgr,
 			eventCh:    eventCh,
 			options:    registerConfig.options,
