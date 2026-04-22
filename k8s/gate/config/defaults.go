@@ -37,13 +37,16 @@ const (
 )
 
 func (cfg *Configuration) ApplyDefaults() {
-	if cfg.LogHandlerType == "" {
-		cfg.LogHandlerType = logging.LogHandlerTypeJSON
-	}
 	// Logging Defaults
-	slogger, logHandler := NewBaseLogger(cfg.LogHandlerType, logging.DefaultLevel, logging.DefaultLogLevelPerCategory)
-	cfg.Logger = slogger
-	cfg.LogHandler = logHandler
+	if cfg.LogHandler == nil {
+		if cfg.LogHandlerType == "" {
+			cfg.LogHandlerType = logging.LogHandlerTypeJSON
+		}
+
+		slogger, logHandler := NewBaseLogger(cfg.LogHandlerType, logging.DefaultLevel, logging.DefaultLogLevelPerCategory)
+		cfg.Logger = slogger
+		cfg.LogHandler = logHandler
+	}
 
 	cfg.LeaderElectionConfig.LockName = defaultLeaderElectionLockName
 	if cfg.ControllerName == "" {

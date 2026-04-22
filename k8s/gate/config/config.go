@@ -174,19 +174,17 @@ type LeaderElectionConfig struct {
 	Enabled bool
 }
 
-func NewBaseLogger(handlerType logging.LogHandlerType, defaultLevel slog.Level, categoryLevels map[v3.Category]slog.Level) (*slog.Logger, *logging.CategoryFilterHandler) {
-	var baseHandler slog.Handler
+// CreateBaseHandler creates a base slog.Handler (JSON or tint) from a LogHandlerType.
+func CreateBaseHandler(handlerType logging.LogHandlerType, defaultLevel slog.Level) slog.Handler {
 	switch handlerType {
 	case logging.LogHandlerTypeJSON:
-		baseHandler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		return slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 			Level: defaultLevel,
-			// AddSource: true,
 		})
 	case logging.LogHandlerTypeText:
-		baseHandler = tint.NewHandler(os.Stdout, &tint.Options{
+		return tint.NewHandler(os.Stdout, &tint.Options{
 			Level:   slog.LevelDebug,
 			NoColor: os.Getenv("NO_COLOR") != "",
-			// TimeFormat: time.Kitchen,
 			ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 				if a.Key == logging.LogCategoryKey || a.Key == "GVK" {
 					return tint.Attr(6, a)
@@ -195,15 +193,21 @@ func NewBaseLogger(handlerType logging.LogHandlerType, defaultLevel slog.Level, 
 			},
 		})
 	}
+	return nil
+}
 
-	handlerParams := logging.CategoryFilterHandlerParams{
+// WrapAsCategoryFilterHandler wraps a base slog.Handler in a CategoryFilterHandler and returns both.
+func WrapAsCategoryFilterHandler(baseHandler slog.Handler, defaultLevel slog.Level, categoryLevels map[v3.Category]slog.Level) (*slog.Logger, *logging.CategoryFilterHandler) {
+	handler := logging.NewCategoryFilterHandler(logging.CategoryFilterHandlerParams{
 		Base:                  baseHandler,
 		DefaultLevel:          defaultLevel,
 		DefaultCategoryLevels: categoryLevels,
 		CategoryKey:           logging.LogCategoryKey,
-	}
-	handler := logging.NewCategoryFilterHandler(handlerParams)
-	slogLogger := slog.New(handler)
+	})
+	return slog.New(handler), handler
+}
 
-	return slogLogger, handler
+func NewBaseLogger(handlerType logging.LogHandlerType, defaultLevel slog.Level, categoryLevels map[v3.Category]slog.Level) (*slog.Logger, *logging.CategoryFilterHandler) {
+	baseHandler := CreateBaseHandler(handlerType, defaultLevel)
+	return WrapAsCategoryFilterHandler(baseHandler, defaultLevel, categoryLevels)
 }
