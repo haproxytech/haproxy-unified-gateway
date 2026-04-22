@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/stretchr/testify/require"
 )
 
@@ -132,6 +133,33 @@ func TestConfiguration_Check(t *testing.T) {
 			},
 			expectedErrMsg: `invalid instance ID "1_invalid_id": must match ^[a-zA-Z_][a-zA-Z0-9_]*$`,
 		},
+		{
+			name: "Invalid - missing linkID",
+			config: func() *Configuration {
+				conf := getMinimalConfiguration()
+				conf.HaproxyParams.LinkID = ""
+				return conf
+			},
+			expectedErrMsg: `link ID is not set`,
+		},
+		{
+			name: "Invalid - missing base logger",
+			config: func() *Configuration {
+				conf := getMinimalConfiguration()
+				conf.Logger = nil
+				return conf
+			},
+			expectedErrMsg: `logger is not set`,
+		},
+		{
+			name: "Invalid - missing log handler",
+			config: func() *Configuration {
+				conf := getMinimalConfiguration()
+				conf.LogHandler = nil
+				return conf
+			},
+			expectedErrMsg: `log handler is not set`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,11 +176,16 @@ func TestConfiguration_Check(t *testing.T) {
 
 // getMinimalConfiguration returns a minimal valid Configuration
 func getMinimalConfiguration() *Configuration {
-	return &Configuration{
+	slogger, logHandler := NewBaseLogger(logging.LogHandlerTypeJSON, logging.DefaultLevel, logging.DefaultLogLevelPerCategory)
+
+	cfg := &Configuration{
 		InitialStructuredHaproxyConfOK: true, // todo remove this field and check conf instead
 		HaproxyParams: haproxy.HaproxyConfParams{
 			DefaultsSectionName: "defaults",
 			LinkID:              "link-123",
 		},
+		Logger:     slogger,
+		LogHandler: logHandler,
 	}
+	return cfg
 }

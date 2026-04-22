@@ -11,9 +11,11 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 package opt
 
 import (
+	"errors"
 	"log/slog"
 
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
@@ -23,6 +25,9 @@ import (
 
 func Logging(handlerType logging.LogHandlerType, defaultLevel slog.Level, logSettings map[v3.Category]slog.Level) func(o *config.Configuration) error {
 	return func(o *config.Configuration) error {
+		if o.Logger != nil {
+			return errors.New("opt.Logging cannot be used with opt.Logger — only one logger option may be set")
+		}
 		slogLogger, handler := config.NewBaseLogger(handlerType, defaultLevel, logSettings)
 		o.Logger = slogLogger
 		o.LogHandler = handler

@@ -35,6 +35,14 @@ func (c *Configuration) Check() error {
 	if err := ValidateInstanceID(c.InstanceID); err != nil {
 		return err
 	}
+	if c.Logger == nil {
+		return errors.New("logger is not set")
+	}
+
+	if c.LogHandler == nil {
+		return errors.New("log handler is not set")
+	}
+
 	return nil
 }
 
