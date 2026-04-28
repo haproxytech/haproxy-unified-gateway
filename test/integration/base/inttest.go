@@ -244,7 +244,7 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 
 	gateconfig := config.Configuration{}
-	gateconfig.ApplyDefaults()
+	g.Expect(gateconfig.ApplyDefaults()).To(gomega.Succeed())
 
 	for _, o := range opts {
 		_ = o(&gateconfig)

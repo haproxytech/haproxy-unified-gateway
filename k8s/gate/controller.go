@@ -19,7 +19,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"sync"
 
 	"github.com/go-logr/logr"
@@ -57,40 +56,6 @@ type Controller struct {
 	Configuration config.Configuration
 }
 
-func getControllerPodConfig() (config.ControllerPodConfig, error) {
-	podIP, err := getValueFromEnv("POD_IP")
-	if err != nil {
-		return config.ControllerPodConfig{}, err
-	}
-
-	ns, err := getValueFromEnv("POD_NAMESPACE")
-	if err != nil {
-		return config.ControllerPodConfig{}, err
-	}
-
-	name, err := getValueFromEnv("POD_NAME")
-	if err != nil {
-		return config.ControllerPodConfig{}, err
-	}
-
-	c := config.ControllerPodConfig{
-		PodIP:     podIP,
-		Namespace: ns,
-		Name:      name,
-	}
-
-	return c, nil
-}
-
-func getValueFromEnv(key string) (string, error) {
-	val := os.Getenv(key)
-	if val == "" {
-		return "", fmt.Errorf("environment variable %s not set", key)
-	}
-
-	return val, nil
-}
-
 func New(options config.GateConfigOptions) (Controller, error) {
 	ctrl := Controller{Configuration: config.Configuration{}}
 	for _, o := range options {
@@ -99,20 +64,16 @@ func New(options config.GateConfigOptions) (Controller, error) {
 			return Controller{}, err
 		}
 	}
+
 	// --------------
 	// Apply Defaults
-	ctrl.Configuration.ApplyDefaults()
+	if err := ctrl.Configuration.ApplyDefaults(); err != nil {
+		return Controller{}, err
+	}
 
 	// Logs inits
 	logrLoggerFromSlog := logr.FromSlogHandler(ctrl.Configuration.LogHandler)
 	runtimelog.SetLogger(logrLoggerFromSlog)
-
-	// Other
-	ctrlPodConfig, err := getControllerPodConfig()
-	if err != nil {
-		return Controller{}, err
-	}
-	ctrl.Configuration.ControllerPodConfig = ctrlPodConfig
 
 	return ctrl, nil
 }

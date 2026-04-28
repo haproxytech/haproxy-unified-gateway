@@ -43,6 +43,9 @@ func (c *Configuration) Check() error {
 		return errors.New("log handler is not set")
 	}
 
+	if err := c.ControllerPodConfig.Validate(); err != nil {
+		return fmt.Errorf("invalid controller pod config: %w", err)
+	}
 	return nil
 }
 
