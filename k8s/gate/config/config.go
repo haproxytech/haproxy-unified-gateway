@@ -14,8 +14,11 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
@@ -23,9 +26,10 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
-
 	"github.com/lmittmann/tint"
 	"k8s.io/apimachinery/pkg/types"
+	apimachineryvalidation "k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/rest"
 )
 
@@ -126,9 +130,8 @@ type Configuration struct {
 func (o *Configuration) WithInstanceID(name string) string {
 	if o.InstanceID != "" {
 		return o.InstanceID + "_" + name
-	} else {
-		return name
 	}
+	return name
 }
 
 // ControllerPodConfig contains information about this Pod.
@@ -139,6 +142,35 @@ type ControllerPodConfig struct {
 	Namespace string
 	// Name is the name of the Pod.
 	Name string
+}
+
+// Validate that ControllerPodConfig fields are syntaxaly correct and returns an error if any field is incorrect.
+// ControllerPodConfig.Namespace must be a valid DNS subdomain.
+// ControllerPodConfig.Name must be a valid DNS subdomain.
+// ControllerPodConfig.PodIP must be a valid IP address.
+func (cpg *ControllerPodConfig) Validate() error {
+	if cpg.Namespace == "" {
+		return errors.New("namespace cannot be empty")
+	}
+	if errs := apimachineryvalidation.IsDNS1123Subdomain(cpg.Namespace); len(errs) != 0 {
+		return fmt.Errorf("namespace %q is not a valid DNS subdomain: %s", cpg.Namespace, strings.Join(errs, ", "))
+	}
+
+	if cpg.Name == "" {
+		return errors.New("name cannot be empty")
+	}
+	if errs := apimachineryvalidation.IsDNS1123Subdomain(cpg.Name); len(errs) != 0 {
+		return fmt.Errorf("name %q is not a valid DNS subdomain: %s", cpg.Name, strings.Join(errs, ", "))
+	}
+
+	if cpg.PodIP == "" {
+		return errors.New("podIP cannot be empty")
+	}
+	if errs := apimachineryvalidation.IsValidIP(field.NewPath("PodIP"), cpg.PodIP); len(errs) != 0 {
+		return errs.ToAggregate()
+	}
+
+	return nil
 }
 
 // MetricsAuthMode defines the authentication mode for the metrics endpoint.
