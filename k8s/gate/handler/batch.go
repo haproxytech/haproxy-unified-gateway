@@ -256,7 +256,7 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 		h.statusUpdater.UpdateStatus(ctx, ingressUpdates)
 	}
 
-	if !haproxyConfDiffs.IsEmpty() || haproxyConfDiffs.ReloadNeed {
+	if !haproxyConfDiffs.IsConfigEmpty() || haproxyConfDiffs.ReloadNeed {
 		if h.config.TransferHaproxyConfChannel != nil {
 			h.logger.LogAttrs(context.Background(), slog.LevelInfo, "[sending] CONTROLLER => HUG: DIFFS")
 			haproxyConfDiffs.Done = make(chan struct{})
