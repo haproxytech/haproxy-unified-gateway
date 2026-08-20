@@ -164,7 +164,7 @@ func TestSuspendedReplayResumesWhenTheInputChangesAfterAReloadFailure(t *testing
 
 	require.False(t, mgr.replaySuspendedBecauseTheSameInputKeepsFailing,
 		"a corrected configuration stays hidden by GetDiffs until something else resumes it")
-	require.False(t, mgr.GetDiffs().IsEmpty(), "the correction has to be sent")
+	require.False(t, mgr.GetDiffs().IsConfigEmpty(), "the correction has to be sent")
 }
 
 // A reload asked for by a cycle the API never committed is not part of the diff

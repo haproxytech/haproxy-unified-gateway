@@ -67,8 +67,9 @@ type HaproxyConfDiffs struct {
 	ReloadNeed      bool
 }
 
-func (c HaproxyConfDiffs) IsEmpty() bool {
-	return c.Created.IsEmpty() && c.Updated.IsEmpty() && c.Deleted.IsEmpty()
+// IsConfigEmpty returns true if the HaproxyConfDiffs (excluding the cert and certList) is empty.
+func (c HaproxyConfDiffs) IsConfigEmpty() bool {
+	return c.Created.IsConfigEmpty() && c.Updated.IsConfigEmpty() && c.Deleted.IsConfigEmpty()
 }
 
 // GatewayObservedGenerations builds a map of gateway → max generation from
