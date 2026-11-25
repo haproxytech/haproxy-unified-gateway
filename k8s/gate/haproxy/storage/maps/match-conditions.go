@@ -203,7 +203,10 @@ func ValidateRegexPath(value string) error {
 	if !startsWithSlash(parsed) {
 		return errors.New(`every alternative must start with "/"`)
 	}
-	return validateRegexCost(strings.TrimPrefix(value, "^"))
+	if err := validateRegexCost(strings.TrimPrefix(value, "^")); err != nil {
+		return err
+	}
+	return compilesInHAProxy(strings.TrimPrefix(value, "^"))
 }
 
 // startsWithSlash reports whether every string re matches starts with "/".
