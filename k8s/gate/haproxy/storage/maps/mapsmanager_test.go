@@ -705,4 +705,8 @@ func TestMapFileState_WriteOnDiskIfChanged_SkipsUnsafeKeys(t *testing.T) {
 	content, err := os.ReadFile(state.Path.FullPath())
 	assert.NoError(t, err)
 	assert.Equal(t, "example.com/api be1\n", string(content))
+
+	entries, err := os.ReadDir(state.Path.Dir)
+	assert.NoError(t, err)
+	assert.Len(t, entries, 1)
 }
