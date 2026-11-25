@@ -15,6 +15,7 @@
 package maps
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -569,11 +570,8 @@ func (m *MapFileState) WriteOnDiskIfChanged() error {
 		logging.LogAttrMapFileContent(m.PrettyString()),
 	)
 
-	f, err := os.Create(m.Path.FullPath())
-	if err != nil {
-		return err
-	}
-	defer f.Close()
+	// Written aside and renamed: HAProxy must never load a half-written map.
+	var f bytes.Buffer
 
 	orderedEntries := []EntryKey{}
 	for entryKey := range m.Entries {
@@ -603,9 +601,35 @@ func (m *MapFileState) WriteOnDiskIfChanged() error {
 		}
 		m.logger.LogAttrs(context.Background(), slog.LevelDebug, "Map file entry",
 			slog.String("key", key), slog.String("value", value))
-		if _, err := fmt.Fprintf(f, "%s %s\n", key, value); err != nil {
-			return err
-		}
+		fmt.Fprintf(&f, "%s %s\n", key, value)
+	}
+	return writeMapAtomically(dir, m.Path.FullPath(), f.Bytes())
+}
+
+// Rename without fsync: maps are rebuilt on startup, avoiding disk flush stalls.
+func writeMapAtomically(dir, path string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, ".map-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
 	}
 	return nil
 }
