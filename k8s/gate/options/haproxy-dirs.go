@@ -16,11 +16,13 @@ package opt
 import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 )
 
 func HaproxyDirs(dirs haproxy.HaproxyDirs) func(o *config.Configuration) error {
 	return func(o *config.Configuration) error {
 		o.HaproxyParams.HaproxyDirs = dirs
+		maps.HAProxyBinary = dirs.HaproxyBinary
 		return nil
 	}
 }

@@ -50,10 +50,12 @@ params) into HAProxy routing. Path and hostname matching are covered by the
 - **Path values** must not contain whitespace or control characters.
   Percent-encode them: a space is `%20`. A path that holds one rejects its
   rule with an `UnsupportedValue` condition.
-- **`RegularExpression` paths** follow three rules:
+- **`RegularExpression` paths** follow four rules:
   - The regex is matched from the start of the request path. It has no end
     anchor: add `$` when the whole path must match.
   - The regex must compile with the Go (RE2) engine, like header regexes.
+  - The regex must compile in HAProxy too. HUG asks HAProxy before it accepts
+    the rule. For example, HAProxy refuses `\x{100}`.
   - Every alternative must start with `/`. Write `/a|/b` or `/(a|b)`, not
     `/a|b`. Write `/.*/edit`, not `.*/edit`.
 
