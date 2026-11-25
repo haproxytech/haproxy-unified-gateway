@@ -263,7 +263,7 @@ func (b *HaproxyConfMgrImpl) ComputeDiffs(ctx context.Context) error {
 func (b *HaproxyConfMgrImpl) reconcilePendingDiffs() {
 	b.configuration.reconcilePendingDiffs()
 
-	if b.configuration.diffs.IsEmpty() && !b.configuration.diffs.ReloadNeed {
+	if b.configuration.diffs.IsConfigEmpty() && !b.configuration.diffs.ReloadNeed {
 		// Nothing left to replay: the pending changes were reconciled away.
 		b.clearRetryState()
 	}

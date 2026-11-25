@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -26,22 +25,8 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/metrics"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-type CrtListStorage interface {
-	// CertListPath returns the FilePath for the crt-file file.
-	CertListPath(virtualListenerName string) futils.FilePath
-	// DeleteCrtListFromDisk deletes a crt-list from disk
-	DeleteCrtListFromDisk(crtListData certificate.CrtListData) error
-	// NewCrtListData returns the new CrtListData
-	NewCrtListData(virtualListenerName string, secretKeys map[client.ObjectKey]struct{}) certificate.CrtListData
-	// WriteCrtListOnDisk writes a new crt-list on disk
-	WriteCrtListOnDisk(crtList certificate.CrtListData) error
-	// UpdateCrtListOnDisk updates a crt-list on disk with new certificates and removed ones
-	UpdateCrtListOnDisk(virtualListenerName string, newSecretKeys, removedSecretKeys map[client.ObjectKey]struct{}) error
-}
 
 var _ CrtListStorage = &CertificateStorageDefault{}
 
@@ -126,67 +111,4 @@ func (c *CertificateStorageDefault) DeleteCrtListFromDisk(crtListData certificat
 		slog.String("crt-list", fullPath),
 		logging.LogAttrError(err))
 	return err
-}
-
-func (c *CertificateStorageDefault) UpdateCrtListOnDisk(virtualListenerName string, newSecretKeys, removedSecretKeys map[client.ObjectKey]struct{}) error {
-	// No change, nothing to do
-	if len(newSecretKeys) == 0 && len(removedSecretKeys) == 0 {
-		return nil
-	}
-
-	crtListFilePath := c.CertListPath(virtualListenerName)
-	crtlistFullPath := crtListFilePath.FullPath()
-
-	crtFullPaths, err := crtListFilePath.ReadLines()
-	if err != nil {
-		c.logger.LogAttrs(context.Background(), slog.LevelError, "crt-list [not written]",
-			slog.String("crt-list", crtlistFullPath),
-			logging.LogAttrVirtualListenerName(virtualListenerName), logging.LogAttrError(err))
-		return err
-	}
-
-	secretKeys := make(map[client.ObjectKey]struct{}, len(crtFullPaths))
-
-	for _, crtFullPath := range crtFullPaths {
-		secretKey, err := c.secretKeyFromCertificateFullPath(crtFullPath)
-		if err != nil {
-			c.logger.LogAttrs(context.Background(), slog.LevelError, "crt-list [not written]",
-				slog.String("crt-list", crtlistFullPath),
-				logging.LogAttrVirtualListenerName(virtualListenerName), logging.LogAttrError(err))
-			return err
-		}
-		secretKeys[secretKey] = struct{}{}
-	}
-	// Append the new ones
-	for secretKey := range newSecretKeys {
-		secretKeys[secretKey] = struct{}{}
-	}
-
-	// Remove the dereferenced ones
-	for secretKey := range removedSecretKeys {
-		delete(secretKeys, secretKey)
-	}
-
-	// and re-write on disk
-	// return c.WriteCrtListOnDisk(gatewayKey, secretKeys)
-	return nil
-}
-
-func (*CertificateStorageDefault) secretKeyFromCertificateFullPath(path string) (client.ObjectKey, error) {
-	withoutExt := removeFileExtension(path)
-	fileName := filepath.Base(withoutExt)
-	parts := strings.Split(fileName, "_")
-	if len(parts) != 2 {
-		return types.NamespacedName{}, fmt.Errorf("invalid cert file name: %s", path)
-	}
-	return client.ObjectKey{Namespace: parts[0], Name: parts[1]}, nil
-}
-
-// removeFileExtension takes a filename as a string and removes its extension.
-// For example, "document.txt" becomes "document".
-func removeFileExtension(filename string) string {
-	// Get the file extension, including the dot.
-	ext := filepath.Ext(filename)
-	// Return the string with the extension removed.
-	return strings.TrimSuffix(filename, ext)
 }

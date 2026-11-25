@@ -11,17 +11,18 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 package opt
 
 import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 )
 
-func StoreCertificateOnDisk(structureType storage.StructureType) func(o *config.Configuration) error {
+// StoreCertificateOnDisk configures whether HAProxy certificates and certList are written to disk.
+// To choose the cert / certList layout storage, use CertStorageType.
+func StoreCertificateOnDisk(storeOnDisk bool) func(o *config.Configuration) error {
 	return func(o *config.Configuration) error {
-		o.HaproxyParams.StoreCertificateOnDisk = true
-		o.HaproxyParams.StoreCertificateStructureType = structureType
+		o.HaproxyParams.StoreCertificateOnDisk = storeOnDisk
 		return nil
 	}
 }

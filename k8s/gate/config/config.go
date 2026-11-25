@@ -73,7 +73,6 @@ type Configuration struct {
 	// name "haproxy.org/ingress-controller".
 	IngressClass string
 
-
 	// InstanceID is the ID of this instance of the operator.
 	// Note: when registering controllers, the controller names must be built WithInstanceID. In case several instance of
 	// HUG lib are instanced, in the same project, the controller names must be unique because it's used for metric labels.

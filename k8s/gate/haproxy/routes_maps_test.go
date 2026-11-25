@@ -45,7 +45,7 @@ func newRouteMapsFixture(t *testing.T) *routeMapsFixture {
 	t.Helper()
 	mgr := newNoBackendRefsTestMgr()
 	mgr.controllerStore.GateTree = tree.NewGateTree()
-	mgr.params.mapsStorage = storage.NewMapsStorage(mgr.logger, t.TempDir())
+	mgr.params.mapsStorage = storage.NewMapsStorage(mgr.logger, t.TempDir(), storage.StructureTypeMapsDefault)
 	key := client.ObjectKey{Namespace: "tenant", Name: "route"}
 	parentRef := gatewayv1.ParentReference{Name: "gw"}
 	listener := func(name string, protocol gatewayv1.ProtocolType) *tree.Listener {

@@ -273,8 +273,8 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	}
 	p := process.New(params, haproxyClient, gateconfig.Logger)
 	p.SetAPI(haproxyClient)
-	mapsStorage := storage.NewMapsStorage(gateconfig.Logger,
-		gateconfig.HaproxyParams.MapsDir)
+	mapsStorage := storage.NewMapsStorage(gateconfig.Logger, gateconfig.HaproxyParams.MapsDir, storage.StructureTypeMapsDefault)
+
 	// // ----------------
 	// // Start Haproxy App manager
 	haproxyAppManager, err := haproxymgr.NewAppManager(test.Ctx, &wg,

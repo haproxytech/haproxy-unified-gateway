@@ -56,7 +56,7 @@ func tcpRouteMgrFixture(t *testing.T, compat bool, routes ...*tree.TCPRoute) (*R
 	mgr.params.LinkID = "hug"
 	mgr.params.BackendNameTemplate = "{{ .LINK_ID }}_{{ .SERVICE_NAMESPACE }}_{{ .SERVICE_NAME }}_{{ .SERVICE_PORT }}_{{ .FILTER_HASH }}"
 	mgr.params.GWAPICompat = compat
-	mapsStorage := storage.NewMapsStorage(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir())
+	mapsStorage := storage.NewMapsStorage(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir(), storage.StructureTypeMapsDefault)
 	mgr.params.mapsStorage = mapsStorage
 
 	routeMgr := &RouteMgrImpl{topManager: mgr}
