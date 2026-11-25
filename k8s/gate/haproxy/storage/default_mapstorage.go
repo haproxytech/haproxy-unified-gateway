@@ -24,19 +24,6 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 )
 
-//revive:disable:var-naming
-const (
-	PATH_EXACT_MAP                    = "path_exact"
-	PATH_PREFIX_MAP                   = "path_prefix"
-	PATH_REGEX_MAP                    = "path_regex"
-	SNI_MAP                           = "sni"
-	MAP_LISTENER_EXACT_MATCH          = "listener_exact_match"
-	MAP_LISTENER_WILDCARD_MATCH       = "listener_wildcard_match"
-	MAP_LISTENER_ROUTE_EXACT_MATCH    = "listener_route_exact_match"
-	MAP_LISTENER_ROUTE_WILDCARD_MATCH = "listener_route_wildcard_match"
-)
-
-//revive:enable:var-naming
 var _ MapsStorage = &MapsStorageDefault{}
 
 type MapsStorageDefault struct {
@@ -45,11 +32,7 @@ type MapsStorageDefault struct {
 	MapsBaseDir string
 }
 
-// NewMapsStorage creates a new instance of MapsStorageEx with the given logger and maps base directory.
-// It returns a pointer to the new instance.
-// The logger is used to log messages related to the MapsStorageEx instance.
-// The maps base directory is the directory where the maps storage will store the maps files.
-func NewMapsStorage(logger *slog.Logger, mapsBaseDir string) MapsStorage {
+func NewDefaultMapsStorage(logger *slog.Logger, mapsBaseDir string) MapsStorage {
 	return &MapsStorageDefault{
 		logger:      logger,
 		MapsBaseDir: mapsBaseDir,
@@ -112,7 +95,7 @@ func (m *MapsStorageDefault) getMapFile(frontendName string, mapName string, pla
 	return mapFile
 }
 
-// GetMaps returns a map of all MapFileState objects currently stored in MapsStorageExDefault.
+// GetMaps returns a map of all MapFileState objects currently stored in MapsStorageDefault.
 // It returns a map of string (map file path) to MapFileState objects.
 // The map file path is the full path to the map file including the base directory.
 // The MapFileState objects contain the current state of the map file including the entries,
@@ -122,7 +105,7 @@ func (m *MapsStorageDefault) GetMaps() map[string]map[string]*maps.MapFileState 
 	return m.mapFiles
 }
 
-// ProcessMapFiles processes all the map files stored in MapsStorageExDefault.
+// ProcessMapFiles processes all the map files stored in MapsStorageDefault.
 // It iterates over each map file and calls ProcessMapFiles on each map file.
 // ProcessMapFiles is a blocking call and should be called in a goroutine to avoid blocking the application.
 func (m *MapsStorageDefault) ProcessMapFiles() {
@@ -181,8 +164,7 @@ func (m *MapsStorageDefault) DeleteMapsDirectoryForFrontend(frontendName string)
 // The base directory is not wiped: the configuration HAProxy starts with
 // references map files, and nothing guarantees they would be written again before
 // the next reload, so a blanket removal would take the running configuration's
-// files away. DeleteMapsDirectory is the full reset, for a caller that knows the
-// whole directory can go.
+// files away.
 func (m *MapsStorageDefault) RemoveOrphanMapsDirectories(referencedFrontends []string) error {
 	referencedMapsDirectories := make(map[string]struct{}, len(referencedFrontends))
 	for _, frontendName := range referencedFrontends {
@@ -225,11 +207,4 @@ func (m *MapsStorageDefault) RemoveOrphanMapsDirectories(referencedFrontends []s
 	}
 
 	return errors.Join(removalErrors...)
-}
-
-// DeleteMapsDirectory removes the whole maps base directory, for a full reset of
-// the maps storage. It is not the frontend deletion path: see
-// DeleteMapsDirectoryForFrontend and RemoveOrphanMapsDirectories.
-func (m *MapsStorageDefault) DeleteMapsDirectory() error {
-	return os.RemoveAll(m.MapsBaseDir)
 }

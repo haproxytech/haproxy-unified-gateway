@@ -69,9 +69,11 @@ func SetupGateConfig(hugConfig hugconfig.HUGConfig) gateconfig.GateConfigOptions
 		opt.InitialStructured(initialStructured),
 		opt.CacheReSyncPeriod(hugConfig.CacheResyncPeriod),
 		opt.DefaultsSectionName(constants.DefaultsSectionName),
-		opt.RuntimeUpdate(gateconfig.DefaultWaitForRuntimeTimeout),   // Send commands through runtime in Gate library
-		opt.StoreCertificateOnDisk(storage.StructureTypeCertDefault), // Store the certificates on disk
-		opt.StoreMapsOnDisk(storage.StructureTypeMapsDefault),        // Store the maps on disk
+		opt.RuntimeUpdate(gateconfig.DefaultWaitForRuntimeTimeout), // Send commands through runtime in Gate library
+		opt.StoreCertificateOnDisk(true),                           // Store the certificates on disk
+		opt.CertStorageType(storage.StructureTypeCertDefault),      // use the sub folder layout to stores certs
+		opt.StoreMapsOnDisk(true),                                  // Store the maps on disk
+		opt.MapStorageType(storage.StructureTypeMapsDefault),       // use the sub folder layout to stores maps
 		opt.GatewayNsName(types.NamespacedName{
 			Namespace: hugConfig.GatewayNsName.Namespace,
 			Name:      hugConfig.GatewayNsName.Name,

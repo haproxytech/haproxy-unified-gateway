@@ -141,8 +141,8 @@ func Add(
 	var certificateStorage storage.CertificateStorage
 	var err error
 
-	certificateStorage, err = storage.NewCertificateStorage(cfg.Logger, extractGVK, cfg.HaproxyParams.StoreCertificateStructureType,
-		cfg.HaproxyParams.LinkID, cfg.HaproxyParams.CertsDir, cfg.HaproxyParams.CertListDir)
+	certificateStorage, err = storage.NewCertificateStorage(cfg.Logger, cfg.HaproxyParams.StoreCertificateStructureType, cfg.HaproxyParams.LinkID, cfg.HaproxyParams.CertsDir,
+		cfg.HaproxyParams.CertListDir)
 	if err != nil {
 		return err
 	}

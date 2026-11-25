@@ -90,7 +90,7 @@ func newMapsRemovalTestAppManager(t *testing.T) (*AppManagerImpl, *frontendRecor
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mapsBaseDir := t.TempDir()
 	mapsStorage := &failingMapsStorageRefusesTheFrontendRemoval{
-		MapsStorage:  storage.NewMapsStorage(logger, mapsBaseDir),
+		MapsStorage:  storage.NewMapsStorage(logger, mapsBaseDir, storage.StructureTypeMapsDefault),
 		frontendName: "hug_http_31080",
 	}
 

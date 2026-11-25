@@ -94,8 +94,7 @@ func main() {
 	}
 	p := process.New(params, haproxyClient, gateconfig.Logger)
 	p.SetAPI(haproxyClient)
-	mapsStorage := storage.NewMapsStorage(cntlr.Configuration.Logger,
-		cntlr.Configuration.HaproxyParams.MapsDir)
+	mapsStorage := storage.NewMapsStorage(cntlr.Configuration.Logger, cntlr.Configuration.HaproxyParams.MapsDir, cntlr.Configuration.HaproxyParams.StoreMapsStructureType)
 	// ----------------
 	// Start Haproxy App manager
 	haproxyAppManager, err := haproxymgr.NewAppManager(ctx, &wg,

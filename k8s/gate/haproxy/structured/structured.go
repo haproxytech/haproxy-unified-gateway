@@ -43,10 +43,10 @@ type Structured struct {
 	// Defaults map[DefaultsKey]  => Defaults (at most one entry)
 	Defaults map[string]*models.Defaults
 
-	// CrtLists is map[certificate.CrtListData.MapKey()] => CrtListData
+	// CrtLists is map[certificate.CrtListData.MapKey()] => certificate.CrtListData
 	CrtLists map[string]certificate.CrtListData
 
-	// Certs is map[certificate.CertificateData.MapKey()] => CrtListData
+	// Certs is map[certificate.CertificateData.MapKey()] => certificate.CertificateData
 	Certs map[string]certificate.CertificateData
 }
 
