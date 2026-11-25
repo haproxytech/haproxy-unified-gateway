@@ -23,6 +23,9 @@ type goInitControl struct {
 	masterSocketValid bool
 }
 
+// shortcut: client-native exports no error value, match its text until it does.
+const configurationRejected = "failed to reload configuration"
+
 // test seam: unit tests shrink this to avoid the 60s socket retry
 var masterSocketRetryBudget = time.Minute
 
@@ -72,6 +75,10 @@ func (c *goInitControl) Service(action string) (string, error) {
 			c.logger.LogAttrs(context.Background(), slog.LevelError,
 				"failed to reload",
 				logging.LogAttrError(err))
+			// A restart would load the same rejected configuration and loop.
+			if err.Error() == configurationRejected {
+				return msg, err
+			}
 		}
 
 		cmd = exec.Command("/usr/local/sbin/gopherd", "haproxy", "restart")
