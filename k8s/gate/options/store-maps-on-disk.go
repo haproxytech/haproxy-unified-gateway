@@ -11,17 +11,18 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 package opt
 
 import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 )
 
-func StoreMapsOnDisk(structureType storage.StructureType) func(o *config.Configuration) error {
+// StoreMapsOnDisk configures whether HAProxy map files are written to disk.
+// To choose the map layout storage, use MapStorageType.
+func StoreMapsOnDisk(storeOnDisk bool) func(o *config.Configuration) error {
 	return func(o *config.Configuration) error {
-		o.HaproxyParams.StoreMapsOnDisk = true
-		o.HaproxyParams.StoreMapsStructureType = structureType
+		o.HaproxyParams.StoreMapsOnDisk = storeOnDisk
 		return nil
 	}
 }

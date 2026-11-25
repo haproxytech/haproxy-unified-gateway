@@ -31,7 +31,6 @@ const GlobalKey = "global"
 // the name is what a deletion needs, the metadata is where its owners survive
 // certificate.CertificateData.Data will be empty
 type Structured struct {
-
 	// Frontends is map[frontendName] => Frontend
 	Frontends map[string]*models.Frontend
 
@@ -44,10 +43,10 @@ type Structured struct {
 	// Defaults map[DefaultsKey]  => Defaults (at most one entry)
 	Defaults map[string]*models.Defaults
 
-	// CrtLists is map[certificate.CrtListData.MapKey()] => CrtListData
+	// CrtLists is map[certificate.CrtListData.MapKey()] => certificate.CrtListData
 	CrtLists map[string]certificate.CrtListData
 
-	// Certs is map[certificate.CertificateData.MapKey()] => CrtListData
+	// Certs is map[certificate.CertificateData.MapKey()] => certificate.CertificateData
 	Certs map[string]certificate.CertificateData
 }
 

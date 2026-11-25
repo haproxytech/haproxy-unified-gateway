@@ -26,31 +26,16 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/metrics"
-	utilsk8s "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils-k8s"
-
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-type CertStorage interface {
-	// CertPath returns the FilePath for the a Certificate
-	CertPath(secretKey client.ObjectKey) futils.FilePath
-	// NewCertificateData returns the new CertificateData for a given secret
-	NewCertificateData(secret *v1.Secret) (certificate.CertificateData, error)
-	WriteOnDisk(certData certificate.CertificateData) error
-	DeleteFromDisk(certData certificate.CertificateData) error
-	// DeleteEmptyCertsDir checks and deletes subdirectories directly
-	// under the certs Base Dir (namespace level)
-	DeleteEmptyCertsDir() error
-}
-
 var _ CertStorage = &CertificateStorageDefault{}
 
 // CertificateStorageDefault handles a default storage for certificates
 type CertificateStorageDefault struct {
-	logger     *slog.Logger
-	extractGVK utilsk8s.ExtractGVK
+	logger *slog.Logger
 	// CertsBaseDir the base directory to store certificates
 	// /usr/local/hug/certs/<namespace>/my/
 	CertsBaseDir string
@@ -59,24 +44,16 @@ type CertificateStorageDefault struct {
 	LinkID           string
 }
 
-func NewCertificateStorage(logger *slog.Logger, extractGVK utilsk8s.ExtractGVK, structureType StructureType, linkID, certsBaseDir, certFileBaseDir string) (CertificateStorage, error) {
-	mylogger := logger.With(logging.LogAttrCategory(logging.LogCategoryCertsStorage))
-
-	switch structureType {
-	case StructureTypeCertDefault:
-		cs := CertificateStorageDefault{
-			CertsBaseDir:     certsBaseDir,
-			CertFilesBaseDir: certFileBaseDir,
-			logger:           mylogger,
-			extractGVK:       extractGVK,
-			LinkID:           linkID,
-		}
-		cs.empty(certsBaseDir)
-		cs.empty(certFileBaseDir)
-		return &cs, nil
-	default:
-		return nil, fmt.Errorf("unknown structure type: %s", structureType)
+func NewDefaultCertificateStorage(certsBaseDir string, certFileBaseDir string, logger *slog.Logger, linkID string) (CertificateStorage, error) {
+	cs := CertificateStorageDefault{
+		CertsBaseDir:     certsBaseDir,
+		CertFilesBaseDir: certFileBaseDir,
+		logger:           logger,
+		LinkID:           linkID,
 	}
+	cs.empty(certsBaseDir)
+	cs.empty(certFileBaseDir)
+	return &cs, nil
 }
 
 // CertPath returns the FilePath for the a Certificate
