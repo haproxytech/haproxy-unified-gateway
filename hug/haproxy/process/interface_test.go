@@ -15,6 +15,7 @@
 package process
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"reflect"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/haproxytech/client-native/v6/runtime"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/configuration"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
 )
@@ -90,5 +92,44 @@ func TestGopherdConfigContracts(t *testing.T) {
 	}
 	if !strings.Contains(field.Tag.Get("ff"), "long: with-gopherd") {
 		t.Error("UseWithGopherd flag tag does not define --with-gopherd")
+	}
+}
+
+type rejectingMasterSocket struct {
+	runtime.Runtime
+	err error
+}
+
+func (m rejectingMasterSocket) Reload() (string, error) { return "startup logs", m.err }
+
+// A rejected configuration must not cost the running HAProxy a restart.
+func TestGoInitControlKeepsHAProxyWhenConfigurationIsRejected(t *testing.T) {
+	rejected := errors.New("failed to reload configuration")
+	c := &goInitControl{
+		logger:            slog.Default(),
+		masterSocketValid: true,
+		masterSocket:      rejectingMasterSocket{err: rejected},
+	}
+
+	msg, err := c.Service("reload")
+	if !errors.Is(err, rejected) {
+		t.Fatalf("Service(reload) error = %v; want the rejection, not a restart", err)
+	}
+	if msg != "startup logs" {
+		t.Errorf("Service(reload) message = %q; want HAProxy's startup logs", msg)
+	}
+}
+
+// A master socket that does not answer still falls back to a restart.
+func TestGoInitControlRestartsWhenMasterSocketIsBroken(t *testing.T) {
+	broken := errors.New("cannot reload: connection refused")
+	c := &goInitControl{
+		logger:            slog.Default(),
+		masterSocketValid: true,
+		masterSocket:      rejectingMasterSocket{err: broken},
+	}
+
+	if _, err := c.Service("reload"); errors.Is(err, broken) || err == nil {
+		t.Fatalf("Service(reload) error = %v; want the restart attempt's error", err)
 	}
 }
