@@ -161,32 +161,48 @@ func (b *HaproxyConfMgrImpl) onValidHTTPRouteUpserted(routeKey k8stypes.Namespac
 
 func (b *HaproxyConfMgrImpl) onInvalidHTTPRouteUpserted(routeKey k8stypes.NamespacedName, _ *tree.HTTPRoute) error {
 	b.logHTTPRouteUpdate("upserted-invalid", routeKey)
-	impactedBackends := b.backendOwners.getBackendsReferencedByHTTPRoute(routeKey)
-	for beName := range impactedBackends {
-		b.backendOwners.removeHTTPRoute(beName, routeKey)
-		b.addImpactedBackendDeleted(beName)
-	}
+	b.dropHTTPRouteBackends(routeKey)
 	return nil
 }
 
 func (b *HaproxyConfMgrImpl) onDeletedHTTPRoute(routeKey k8stypes.NamespacedName, _ *tree.HTTPRoute) error {
 	b.logHTTPRouteUpdate("deleted", routeKey)
-	impactedBackends := b.backendOwners.getBackendsReferencedByHTTPRoute(routeKey)
-	for beName := range impactedBackends {
-		b.backendOwners.removeHTTPRoute(beName, routeKey)
-		b.addImpactedBackendDeleted(beName)
-	}
+	b.dropHTTPRouteBackends(routeKey)
 	return nil
 }
 
 func (b *HaproxyConfMgrImpl) onDeletedTLSRoute(routeKey k8stypes.NamespacedName, _ *tree.TLSRoute) error {
 	b.logTLSRouteUpdate("deleted", routeKey)
-	impactedBackends := b.backendOwners.getBackendsReferencedByTLSRoute(routeKey)
-	for beName := range impactedBackends {
-		b.backendOwners.removeTLSRoute(beName, routeKey)
+	b.dropTLSRouteBackends(routeKey)
+	return nil
+}
+
+// dropHTTPRouteBackends releases the route's ownership of its backends. A
+// backend another route still owns -- a Gateway API route or a synthetic
+// Ingress route sharing the Service port -- is refreshed, not deleted: deletion
+// waits for the last owner.
+func (b *HaproxyConfMgrImpl) dropHTTPRouteBackends(routeKey k8stypes.NamespacedName) {
+	for beName := range b.backendOwners.getBackendsReferencedByHTTPRoute(routeKey) {
+		b.backendOwners.removeHTTPRoute(beName, routeKey)
+		if b.backendOwners.hasOwners(beName) {
+			b.backendsImpactedInCycle.Unreferenced[beName] = struct{}{}
+			continue
+		}
 		b.addImpactedBackendDeleted(beName)
 	}
-	return nil
+}
+
+// dropTLSRouteBackends is dropHTTPRouteBackends for TLSRoutes. Ownership is
+// counted across kinds, so the last owner may be of another type.
+func (b *HaproxyConfMgrImpl) dropTLSRouteBackends(routeKey k8stypes.NamespacedName) {
+	for beName := range b.backendOwners.getBackendsReferencedByTLSRoute(routeKey) {
+		b.backendOwners.removeTLSRoute(beName, routeKey)
+		if b.backendOwners.hasOwners(beName) {
+			b.backendsImpactedInCycle.Unreferenced[beName] = struct{}{}
+			continue
+		}
+		b.addImpactedBackendDeleted(beName)
+	}
 }
 
 func (b *HaproxyConfMgrImpl) logHTTPRouteUpdate(action string, key k8stypes.NamespacedName) {
@@ -548,11 +564,7 @@ func (b *HaproxyConfMgrImpl) onValidTLSRouteUpserted(routeKey k8stypes.Namespace
 
 func (b *HaproxyConfMgrImpl) onInvalidTLSRouteUpserted(routeKey k8stypes.NamespacedName, _ *tree.TLSRoute) error {
 	b.logTLSRouteUpdate("upserted-invalid", routeKey)
-	impactedBackends := b.backendOwners.getBackendsReferencedByTLSRoute(routeKey)
-	for beName := range impactedBackends {
-		b.backendOwners.removeTLSRoute(beName, routeKey)
-		b.addImpactedBackendDeleted(beName)
-	}
+	b.dropTLSRouteBackends(routeKey)
 	return nil
 }
 
