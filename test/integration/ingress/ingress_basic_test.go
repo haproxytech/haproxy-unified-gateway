@@ -307,6 +307,89 @@ func (s *IngressTestSuite) Test_Ingress_MultiHostRoutesPerHost() {
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
 }
 
+// An Ingress and a Gateway API HTTPRoute must coexist when their listeners land
+// on the same port: HUG builds one virtual listener per port, so the frontend
+// carries entries from both origins. The two routes target the same Service
+// port, so they also share one backend. Their map keys stay distinct because
+// the listener key prefixes them (default/ing:gateway_http vs <ns>/gateway_http).
+func (s *IngressTestSuite) Test_Ingress_And_HTTPRoute_ShareFrontendAndBackend() {
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "basic", "mixed")
+	manifests := []string{
+		"ingressclass.yaml", "gatewayclass.yaml", "http-echo.yaml",
+		"ingress.yaml", "gateway.yaml", "route.yaml",
+	}
+	s.CreateFixtures(fixturePath, manifests)
+	defer s.CleanupFixtures(fixturePath, manifests)
+
+	// Barrier: the Service backend both routes point at exists. The map check is
+	// the real assertion: it requires the ingress entry and the HTTPRoute entry
+	// in the same listener-route and path maps, in the files and in HAProxy's
+	// runtime maps, and both pointing at that one backend name.
+	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+}
+
+// Deleting the Ingress must drop only the synthetic route's entries from the
+// frontend it shares with a Gateway API HTTPRoute. The synthetic gateway's
+// listeners stay declared, so their listener-map entries remain, and the
+// HTTPRoute keeps both its listener-route and path entries -- as does the
+// backend it owns on its own after the Ingress is gone.
+func (s *IngressTestSuite) Test_Ingress_DeletionKeepsHTTPRouteInSharedFrontend() {
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "basic", "mixed")
+	manifests := []string{
+		"ingressclass.yaml", "gatewayclass.yaml", "http-echo.yaml",
+		"ingress.yaml", "gateway.yaml", "route.yaml",
+	}
+	s.CreateFixtures(fixturePath, manifests)
+	// The Ingress is deleted mid-test; only the rest is cleaned up at the end.
+	defer s.CleanupFixtures(fixturePath, []string{
+		"ingressclass.yaml", "gatewayclass.yaml", "http-echo.yaml", "gateway.yaml", "route.yaml",
+	})
+
+	const backendName = "hug_e2e-tests-ingress_http-echo_80__"
+	s.expectBackendExists(backendName)
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+
+	// Delete only the Ingress: its synthetic route entries must go, the
+	// HTTPRoute's must stay.
+	s.CleanupFixtures(fixturePath, []string{"ingress.yaml"})
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations-after-ingress-deletion", "maps"))
+
+	// The backend is still referenced by the HTTPRoute, so deleting the
+	// Ingress must not have removed it. Checked after the maps settled, so the
+	// cycle that rewrote them has completed.
+	s.expectBackendExists(backendName)
+}
+
+// Deleting the HTTPRoute must drop only its entries from the frontend it shares
+// with an Ingress. The Gateway's listener stays declared, so its listener-map
+// entry remains, and the Ingress keeps its listener-route and path entries --
+// as does the backend the Ingress still owns after the HTTPRoute is gone.
+func (s *IngressTestSuite) Test_HTTPRoute_DeletionKeepsIngressInSharedFrontend() {
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "basic", "mixed")
+	manifests := []string{
+		"ingressclass.yaml", "gatewayclass.yaml", "http-echo.yaml",
+		"ingress.yaml", "gateway.yaml", "route.yaml",
+	}
+	s.CreateFixtures(fixturePath, manifests)
+	// The HTTPRoute is deleted mid-test; only the rest is cleaned up at the end.
+	defer s.CleanupFixtures(fixturePath, []string{
+		"ingressclass.yaml", "gatewayclass.yaml", "http-echo.yaml", "ingress.yaml", "gateway.yaml",
+	})
+
+	const backendName = "hug_e2e-tests-ingress_http-echo_80__"
+	s.expectBackendExists(backendName)
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+
+	// Delete only the HTTPRoute: its entries must go, the Ingress's must stay.
+	s.CleanupFixtures(fixturePath, []string{"route.yaml"})
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations-after-httproute-deletion", "maps"))
+
+	// The Ingress still references the backend, so it must survive the route's
+	// deletion. Checked after the maps settled, so the cycle completed.
+	s.expectBackendExists(backendName)
+}
+
 // DIAGNOSTIC: deleting an Ingress must purge its host->route entry from the
 // shared listener route map, not just its backend. A lingering entry on the
 // shared synthetic-gateway frontend would shadow another Ingress that later

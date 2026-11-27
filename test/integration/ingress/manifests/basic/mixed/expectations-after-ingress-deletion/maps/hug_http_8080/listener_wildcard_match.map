@@ -1,0 +1,2 @@
+. default/ing:gateway_http
+.example.gateway. e2e-tests-ingress/gateway_http

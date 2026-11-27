@@ -29,6 +29,7 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 // testBackendExtractGVK resolves the HUG Backend object type to its GVK, enough
@@ -153,6 +154,216 @@ func TestWarnMistypedIngressBackendsKeepsBackend(t *testing.T) {
 
 	if _, ok := mgr.backendsImpactedInCycle.Upserted[backendName]; !ok {
 		t.Fatal("expected the mistyped Ingress backend to remain in Upserted (built with defaults), not set aside")
+	}
+}
+
+// TestBackendOwnersOrigin covers the origin a shared backend takes from its
+// owner routes. An Ingress synthetic route and a Gateway API HTTPRoute targeting
+// the same Service port produce one backend name, and the origin is decided over
+// all owners: ingress-only when every owner is synthetic, mixed when both kinds
+// are present, and never ingress-only for a mix.
+func TestBackendOwnersOrigin(t *testing.T) {
+	const ns = "app"
+	regularA := client.ObjectKey{Namespace: ns, Name: "route-a"}
+	regularB := client.ObjectKey{Namespace: ns, Name: "route-b"}
+	syntheticA := client.ObjectKey{Namespace: ns, Name: "ing:web:0"}
+	syntheticB := client.ObjectKey{Namespace: ns, Name: "ing:web:1"}
+
+	tests := []struct {
+		name          string
+		owners        map[client.ObjectKey]int64
+		wantNamespace string
+		wantIngress   bool
+		wantMixed     bool
+	}{
+		{
+			name:          "no owners",
+			owners:        nil,
+			wantNamespace: "",
+			wantIngress:   false,
+			wantMixed:     false,
+		},
+		{
+			name:          "one synthetic owner is an ingress backend",
+			owners:        map[client.ObjectKey]int64{syntheticA: 1},
+			wantNamespace: ns,
+			wantIngress:   true,
+			wantMixed:     false,
+		},
+		{
+			name:          "several synthetic owners stay an ingress backend",
+			owners:        map[client.ObjectKey]int64{syntheticA: 1, syntheticB: 1},
+			wantNamespace: ns,
+			wantIngress:   true,
+			wantMixed:     false,
+		},
+		{
+			name:          "only regular owners is not an ingress backend",
+			owners:        map[client.ObjectKey]int64{regularA: 1, regularB: 1},
+			wantNamespace: ns,
+			wantIngress:   false,
+			wantMixed:     false,
+		},
+		{
+			name:          "one regular and one synthetic owner is mixed, not an ingress backend",
+			owners:        map[client.ObjectKey]int64{regularA: 1, syntheticA: 1},
+			wantNamespace: ns,
+			wantIngress:   false,
+			wantMixed:     true,
+		},
+		{
+			name:          "two regular and one synthetic owner is still mixed",
+			owners:        map[client.ObjectKey]int64{regularA: 1, regularB: 1, syntheticA: 1},
+			wantNamespace: ns,
+			wantIngress:   false,
+			wantMixed:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			namespace, isIngressBackend, isMixed := backendOwnersOrigin(tt.owners)
+			if namespace != tt.wantNamespace {
+				t.Errorf("namespace: want %q, got %q", tt.wantNamespace, namespace)
+			}
+			if isIngressBackend != tt.wantIngress {
+				t.Errorf("isIngressBackend: want %t, got %t", tt.wantIngress, isIngressBackend)
+			}
+			if isMixed != tt.wantMixed {
+				t.Errorf("isMixed: want %t, got %t", tt.wantMixed, isMixed)
+			}
+		})
+	}
+}
+
+// TestBackendOriginMixedResolvesAgainstHugCRs pins the decision a mixed backend
+// makes: isIngressBackend is what selects the foreign Ingress Backend CR store,
+// so a mix returning false is what makes its cr-backend reference resolve
+// against HUG Backend CRs.
+func TestBackendOriginMixedResolvesAgainstHugCRs(t *testing.T) {
+	const ns = "app"
+	mgr := newTestBackendMgr(nil, nil)
+	owners := map[client.ObjectKey]int64{
+		{Namespace: ns, Name: "route-a"}:   1,
+		{Namespace: ns, Name: "ing:web:0"}: 1,
+	}
+
+	namespace, isIngressBackend := mgr.backendOrigin(owners, "hug_app_svc_80__")
+
+	if namespace != ns {
+		t.Errorf("namespace: want %q, got %q", ns, namespace)
+	}
+	if isIngressBackend {
+		t.Error("a backend shared by an Ingress and a Gateway API route must not resolve against the foreign Ingress Backend CR store")
+	}
+}
+
+// TestDropHTTPRouteBackendsKeepsSharedBackend covers a route deleted or
+// invalidated while another route still owns its backend (an Ingress synthetic
+// route and a Gateway API route can share one). Ownership is released and the
+// backend is refreshed, never deleted.
+func TestDropHTTPRouteBackendsKeepsSharedBackend(t *testing.T) {
+	const ns = "app"
+	const beName = "hug_app_svc_80__"
+	remaining := client.ObjectKey{Namespace: ns, Name: "route-a"}
+	dropped := client.ObjectKey{Namespace: ns, Name: "ing:web:0"}
+
+	drops := map[string]func(*HaproxyConfMgrImpl, client.ObjectKey) error{
+		"deleted": func(m *HaproxyConfMgrImpl, k client.ObjectKey) error {
+			return m.onDeletedHTTPRoute(k, nil)
+		},
+		"invalid": func(m *HaproxyConfMgrImpl, k client.ObjectKey) error {
+			return m.onInvalidHTTPRouteUpserted(k, nil)
+		},
+	}
+
+	for name, drop := range drops {
+		t.Run(name, func(t *testing.T) {
+			mgr := newTestBackendMgr(nil, nil)
+			mgr.backendOwners = NewBackendOwners()
+			mgr.backendsImpactedInCycle = BackendsImpactedInCycle{
+				Upserted:     map[string]map[client.ObjectKey]BackendImpactedInCycle{},
+				Deleted:      map[string]struct{}{},
+				Unreferenced: map[string]struct{}{},
+			}
+			for _, key := range []client.ObjectKey{remaining, dropped} {
+				if err := mgr.backendOwners.addHTTPRoute(beName, key, &gatewayv1.HTTPRoute{}); err != nil {
+					t.Fatalf("addHTTPRoute(%v): %v", key, err)
+				}
+			}
+
+			if err := drop(mgr, dropped); err != nil {
+				t.Fatalf("drop: %v", err)
+			}
+
+			if _, deleted := mgr.backendsImpactedInCycle.Deleted[beName]; deleted {
+				t.Fatal("a backend another route still owns must not be scheduled for deletion")
+			}
+			if _, refreshed := mgr.backendsImpactedInCycle.Unreferenced[beName]; !refreshed {
+				t.Fatal("expected the backend to be refreshed for its remaining owner")
+			}
+		})
+	}
+}
+
+// TestDropHTTPRouteBackendsDeletesLastOwner covers the other half: once the last
+// owner releases the backend, it is scheduled for deletion.
+func TestDropHTTPRouteBackendsDeletesLastOwner(t *testing.T) {
+	const ns = "app"
+	const beName = "hug_app_svc_80__"
+	route := client.ObjectKey{Namespace: ns, Name: "ing:web:0"}
+
+	mgr := newTestBackendMgr(nil, nil)
+	mgr.backendOwners = NewBackendOwners()
+	mgr.backendsImpactedInCycle = BackendsImpactedInCycle{
+		Upserted:     map[string]map[client.ObjectKey]BackendImpactedInCycle{},
+		Deleted:      map[string]struct{}{},
+		Unreferenced: map[string]struct{}{},
+	}
+	if err := mgr.backendOwners.addHTTPRoute(beName, route, &gatewayv1.HTTPRoute{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.onDeletedHTTPRoute(route, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, deleted := mgr.backendsImpactedInCycle.Deleted[beName]; !deleted {
+		t.Fatal("expected the backend to be scheduled for deletion once its last owner is gone")
+	}
+}
+
+// TestDropTLSRouteBackendsKeepsBackendOwnedByHTTPRoute covers sharing across
+// route kinds: the last-owner test spans every owner type.
+func TestDropTLSRouteBackendsKeepsBackendOwnedByHTTPRoute(t *testing.T) {
+	const ns = "app"
+	const beName = "hug_app_svc_80__"
+	httpRoute := client.ObjectKey{Namespace: ns, Name: "route-a"}
+	tlsRoute := client.ObjectKey{Namespace: ns, Name: "tls-route-a"}
+
+	mgr := newTestBackendMgr(nil, nil)
+	mgr.backendOwners = NewBackendOwners()
+	mgr.backendsImpactedInCycle = BackendsImpactedInCycle{
+		Upserted:     map[string]map[client.ObjectKey]BackendImpactedInCycle{},
+		Deleted:      map[string]struct{}{},
+		Unreferenced: map[string]struct{}{},
+	}
+	if err := mgr.backendOwners.addHTTPRoute(beName, httpRoute, &gatewayv1.HTTPRoute{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.backendOwners.addTLSRoute(beName, tlsRoute, &gatewayv1alpha2.TLSRoute{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.onDeletedTLSRoute(tlsRoute, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, deleted := mgr.backendsImpactedInCycle.Deleted[beName]; deleted {
+		t.Fatal("a backend an HTTPRoute still owns must not be deleted when its TLSRoute goes")
+	}
+	if _, refreshed := mgr.backendsImpactedInCycle.Unreferenced[beName]; !refreshed {
+		t.Fatal("expected the backend to be refreshed for its remaining HTTPRoute owner")
 	}
 }
 

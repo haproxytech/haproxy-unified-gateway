@@ -1,0 +1,2 @@
+default/ing:gateway_http/e2e-tests-ingress/ing:ingress-mixed:0/from-ingress/ hug_e2e-tests-ingress_http-echo_80__
+e2e-tests-ingress/gateway_http/e2e-tests-ingress/route-echo/from-route/ hug_e2e-tests-ingress_http-echo_80__
