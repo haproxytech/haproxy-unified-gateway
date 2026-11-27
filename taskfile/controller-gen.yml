@@ -43,6 +43,8 @@ tasks:
         done
         # Remove name from backend CRD
         $YQ eval 'del(.spec.versions[].schema.openAPIV3Schema.properties.spec.required[] | select(. == "name")) | del(.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.name)' -i api/definition/gate.v3.haproxy.org_backends.yaml
+        # Frontend identity is generated from the listener, like Backend identity.
+        $YQ eval 'del(.spec.versions[].schema.openAPIV3Schema.properties.spec.required[] | select(. == "name")) | del(.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.name)' -i api/definition/gate.v3.haproxy.org_frontends.yaml
         # Remove from Global CRD:
         # daemon, localpeer, master-worker, pidfile, stats_timeout, default_path, tune_lua_options.bool_sample_conversion, lua_options.load_per_thread
         $YQ eval 'del(.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.daemon)' -i api/definition/gate.v3.haproxy.org_globals.yaml
