@@ -20,6 +20,14 @@ CacheReSyncPeriod:
     args:
         - name: syncPeriod
           type: time.Duration
+CertStorageType:
+    name: CertStorageType
+    comment: |
+        CertStorageType configures the storage layout used for HAProxy certificates
+        and crt-list files. See storage.StructureType for the supported values.
+    args:
+        - name: structureType
+          type: storage.StructureType
 ControllerConfCRD:
     name: ControllerConfCRD
     comment: ""
@@ -32,6 +40,13 @@ ControllerName:
     args:
         - name: controllerName
           type: string
+ControllerPodConfig:
+    name: ControllerPodConfig
+    comment: |
+        ControllerPodConfig sets the ControllerPodConfig in the configuration.
+    args:
+        - name: podConfig
+          type: config.ControllerPodConfig
 DefaultsSectionName:
     name: DefaultsSectionName
     comment: ""
@@ -94,6 +109,15 @@ InitialStructured:
     args:
         - name: structuredCfg
           type: structured.Structured
+InstanceID:
+    name: InstanceID
+    comment: |
+        InstanceID sets the instance ID in the configuration after validating its format and returns an error if invalid.
+        If instanceID is defined, it will be used to build the controller names. Controller names are used in metric label. So
+        instanceID must be steady to avoid creating a new time series.
+    args:
+        - name: instanceID
+          type: string
 KubeConfig:
     name: KubeConfig
     comment: ""
@@ -112,6 +136,14 @@ LinkID:
     args:
         - name: template
           type: string
+Logger:
+    name: Logger
+    comment: |
+        Logger sets a custom slog.Handler in the configuration, wrapping it in a CategoryFilterHandler
+        to enable per-category log level filtering. Returns an error if the handler is nil.
+    args:
+        - name: handler
+          type: slog.Handler
 Logging:
     name: Logging
     comment: ""
@@ -122,6 +154,14 @@ Logging:
           type: slog.Level
         - name: logSettings
           type: '*ast.MapType'
+MapStorageType:
+    name: MapStorageType
+    comment: |
+        MapStorageType configures the storage layout used for HAProxy map files.
+        See storage.StructureType for the supported values.
+    args:
+        - name: structureType
+          type: storage.StructureType
 MetricsConfig:
     name: MetricsConfig
     comment: |
@@ -135,6 +175,12 @@ Namespaces:
     args:
         - name: namespaces
           type: '*ast.ArrayType'
+RestConfig:
+    name: RestConfig
+    comment: |
+        RestConfig returns a functional option that sets the raw *rest.Config
+        on the Configuration.
+    args: []
 RuntimeUpdate:
     name: RuntimeUpdate
     comment: |
@@ -158,16 +204,20 @@ StartupSyncPeriod:
           type: time.Duration
 StoreCertificateOnDisk:
     name: StoreCertificateOnDisk
-    comment: ""
+    comment: |
+        StoreCertificateOnDisk configures whether HAProxy certificates and certList are written to disk.
+        To choose the cert / certList layout storage, use CertStorageType.
     args:
-        - name: structureType
-          type: storage.StructureType
+        - name: storeOnDisk
+          type: bool
 StoreMapsOnDisk:
     name: StoreMapsOnDisk
-    comment: ""
+    comment: |
+        StoreMapsOnDisk configures whether HAProxy map files are written to disk.
+        To choose the map layout storage, use MapStorageType.
     args:
-        - name: structureType
-          type: storage.StructureType
+        - name: storeOnDisk
+          type: bool
 SyncPeriod:
     name: SyncPeriod
     comment: ""
