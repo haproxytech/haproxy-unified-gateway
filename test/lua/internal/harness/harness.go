@@ -188,17 +188,25 @@ func startHaproxy(t *testing.T, cfgPath, rendered string, h *Harness) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("haproxy start: %v", err)
 	}
+	// Wait for both sockets. The admin socket is bound from the global section,
+	// before the worker reaches the frontend's bind: waiting on it alone lets a
+	// request race a frontend socket that does not exist yet, which shows up as
+	// a confusing ENOENT under load.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(h.AdminSock); err == nil {
-			break
+			if _, err := os.Stat(h.HTTPSock); err == nil {
+				break
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := os.Stat(h.AdminSock); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		t.Fatalf("haproxy did not create admin socket; log:\n%s", h.logBuf.String())
+	for _, sock := range []string{h.AdminSock, h.HTTPSock} {
+		if _, err := os.Stat(sock); err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("haproxy did not create %s; log:\n%s", filepath.Base(sock), h.logBuf.String())
+		}
 	}
 	h.client = &http.Client{
 		Transport: &http.Transport{
