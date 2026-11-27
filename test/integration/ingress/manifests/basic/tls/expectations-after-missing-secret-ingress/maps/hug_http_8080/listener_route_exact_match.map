@@ -1,0 +1,2 @@
+default/ing:gateway_http/offload.haproxy default/ing:gateway_http/e2e-tests-ingress/ing:ingress-echo:0
+default/ing:gateway_http/typo.haproxy default/ing:gateway_http/e2e-tests-ingress/ing:ingress-typo:0
