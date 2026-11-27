@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    conf.hug/version: v0.8.0
+    conf.hug/version: v0.9.0
   name: hugconfs.gate.v3.haproxy.org
 spec:
   group: gate.v3.haproxy.org
@@ -58,6 +58,43 @@ spec:
                       type: string
                     namespace:
                       description: Namespace is the namespace of the referent.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                    - name
+                  type: object
+                frontendPolicyRef:
+                  description: |-
+                    FrontendPolicyRef selects the only frontend-policy join table used by this
+                    controller instance. Its references are administratively authorized by this selection.
+                  properties:
+                    name:
+                      description: |-
+                        ObjectName refers to the name of a Kubernetes object.
+                        Object names can have a variety of forms, including RFC 1123 subdomains,
+                        RFC 1123 labels, or RFC 1035 labels.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: |-
+                        Namespace refers to a Kubernetes namespace. It must be a RFC 1123 label.
+
+                        This validation is based off of the corresponding Kubernetes validation:
+                        https://github.com/kubernetes/apimachinery/blob/02cfb53916346d085a6c6c7c66f882e3c6b0eca6/pkg/util/validation/validation.go#L187
+
+                        This is used for Namespace name validation here:
+                        https://github.com/kubernetes/apimachinery/blob/02cfb53916346d085a6c6c7c66f882e3c6b0eca6/pkg/api/validation/generic.go#L63
+
+                        Valid values include:
+
+                        * "example"
+
+                        Invalid values include:
+
+                        * "example.com" - "." is an invalid character
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$

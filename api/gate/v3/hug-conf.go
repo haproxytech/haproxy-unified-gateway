@@ -26,7 +26,7 @@ import (
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
-// +kubebuilder:metadata:annotations="conf.hug/version=v0.8.0"
+// +kubebuilder:metadata:annotations="conf.hug/version=v0.9.0"
 
 // HugConf is a specification for a the controller related configuration
 type HugConf struct {
@@ -68,9 +68,19 @@ type CRReference struct {
 	// Name is the name of the referent.
 	Name v1.ObjectName `json:"name"`
 }
+
+// FrontendPolicyReference selects a policy in the HugConf namespace by default.
+type FrontendPolicyReference struct {
+	Namespace *v1.Namespace `json:"namespace,omitempty"`
+	Name      v1.ObjectName `json:"name"`
+}
+
 type ControllerConfSpec struct {
 	GlobalRef   *CRReference `json:"globalRef,omitempty"`
 	DefaultsRef *CRReference `json:"defaultsRef,omitempty"`
+	// FrontendPolicyRef selects the only frontend-policy join table used by this
+	// controller instance. Its references are administratively authorized by this selection.
+	FrontendPolicyRef *FrontendPolicyReference `json:"frontendPolicyRef,omitempty"`
 	// TrustedBackendCRNamespaces lists the namespaces whose Backend CRs are
 	// applied in full. An entry is a namespace name, where "*" stands for any
 	// run of characters, as in "team-*". A Backend CR from any other namespace
