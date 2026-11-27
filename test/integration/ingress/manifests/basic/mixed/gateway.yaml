@@ -1,0 +1,15 @@
+# The listener port is the same template port as the synthetic ingress
+# gateway's http listener, so both land on the same virtual listener (one
+# frontend per port). The wildcard hostname keeps its listener-map entry
+# distinct from the synthetic gateway's catch-all entry.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway
+spec:
+  gatewayClassName: haproxy
+  listeners:
+    - name: http
+      port: 8080
+      protocol: HTTP
+      hostname: "*.gateway.example"

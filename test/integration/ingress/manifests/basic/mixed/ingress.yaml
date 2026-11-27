@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ingress-mixed
+spec:
+  ingressClassName: hug
+  rules:
+    - host: ingress.example
+      http:
+        paths:
+          - path: /from-ingress
+            pathType: Prefix
+            backend:
+              service:
+                name: http-echo
+                port:
+                  number: 80

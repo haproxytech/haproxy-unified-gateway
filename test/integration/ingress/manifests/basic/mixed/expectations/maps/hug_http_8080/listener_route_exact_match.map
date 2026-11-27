@@ -1,0 +1,2 @@
+default/ing:gateway_http/ingress.example default/ing:gateway_http/e2e-tests-ingress/ing:ingress-mixed:0
+e2e-tests-ingress/gateway_http/api.gateway.example e2e-tests-ingress/gateway_http/e2e-tests-ingress/route-echo
