@@ -1,0 +1,1 @@
+default/ing:gateway_http/example.ingress default/ing:gateway_http/e2e-tests-ingress/ing:ingress-echo:0

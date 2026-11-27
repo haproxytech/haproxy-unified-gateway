@@ -182,9 +182,10 @@ func (s *IngressTestSuite) Test_Ingress_TLSBringsUpHTTPSListener() {
 
 	// Barrier: the Ingress is accepted and its backend built.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
-	// The https frontend is programmed (its maps exist) because the TLS secret
-	// provides a certificate for the synthetic https listener.
-	s.expectMapFileExists("hug_https_8443/path_prefix.map")
+	// The https frontend is programmed (its maps exist on disk and in HAProxy's
+	// runtime) because the TLS secret provides a certificate for the synthetic
+	// https listener.
+	s.ExpectMapContents("hug_https_8443", path.Join(fixturePath, "expectations", "maps"))
 }
 
 // The https listener is shared by every Ingress. A second Ingress naming a
@@ -197,15 +198,18 @@ func (s *IngressTestSuite) Test_Ingress_MissingTLSSecretKeepsSharedHTTPS() {
 	defer s.CleanupFixtures(fixturePath, manifests)
 
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
-	s.expectMapFileExists("hug_https_8443/path_prefix.map")
+	// The https frontend is programmed (its maps exist on disk and in HAProxy's
+	// runtime) because the TLS secret provides a certificate for the synthetic
+	// https listener.
+	s.ExpectMapContents("hug_https_8443", path.Join(fixturePath, "expectations", "maps"))
 
 	typoPath := path.Join(utils.GetCRDFixturePath(), "basic", "tls_missing_secret")
 	typoManifests := []string{"ingress-typo.yaml"}
 	s.CreateFixtures(typoPath, typoManifests)
 	defer s.CleanupFixtures(typoPath, typoManifests)
 
-	// Barrier: the second Ingress is programmed.
-	s.expectMapFileContains("hug_http_8080/listener_route_exact_match.map", "typo.haproxy")
+	// Barrier: the second Ingress is programmed on the shared frontends.
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations-after-missing-secret-ingress", "maps"))
 
 	ns := s.IntTest().Namespace
 	s.ExpectCrtLists(s.IntTest().Ctx, map[futils.FilePath][]string{
@@ -216,7 +220,9 @@ func (s *IngressTestSuite) Test_Ingress_MissingTLSSecretKeepsSharedHTTPS() {
 			path.Join(s.IntTest().HaproxyCfgDir, "certs", ns, "in", "hug_"+ns+"_ingress-tls.pem"),
 		},
 	})
-	s.expectMapFileContains("hug_https_8443/listener_route_exact_match.map", "offload.haproxy")
+	// The missing certificate is left out of the crt-list, but the shared https
+	// listener stays programmed and still routes both hosts.
+	s.ExpectMapContents("hug_https_8443", path.Join(fixturePath, "expectations-after-missing-secret-ingress", "maps"))
 }
 
 // An Ingress with only a default backend (no rules) must still produce a
@@ -244,17 +250,10 @@ func (s *IngressTestSuite) Test_Ingress_PathTypeRoutesToCorrectMap() {
 	// Barrier: the Ingress is accepted and its backend built.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
 
-	const exactMap = "hug_http_8080/path_exact.map"
-	const prefixMap = "hug_http_8080/path_prefix.map"
-
-	s.expectMapFileContains(exactMap, "/exact")
-	s.expectMapFileContains(prefixMap, "/prefix")
-
-	// The pathTypes must not be swapped.
-	s.Require().False(s.mapFileContains(prefixMap, "/exact"),
-		"the Exact path must not appear in the prefix-match map")
-	s.Require().False(s.mapFileContains(exactMap, "/prefix"),
-		"the Prefix path must not appear in the exact-match map")
+	// The expected maps keep /exact in path_exact.map and /prefix in
+	// path_prefix.map, so a swap fails the assertion. ExpectMapContents checks
+	// the files and the maps HAProxy serves from its runtime.
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
 }
 
 // A managed Ingress must have its LoadBalancer status populated with the
@@ -302,17 +301,10 @@ func (s *IngressTestSuite) Test_Ingress_MultiHostRoutesPerHost() {
 	// Barrier: the Ingress is accepted and its (shared) backend built.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
 
-	const exactMap = "hug_http_8080/listener_route_exact_match.map"
-	const prefixMap = "hug_http_8080/path_prefix.map"
-
-	// Each host is routed independently: both appear in the listener route
-	// exact-match map (exact, non-wildcard hosts).
-	s.expectMapFileContains(exactMap, "a.ingress")
-	s.expectMapFileContains(exactMap, "b.ingress")
-
-	// Each rule's path is programmed in the prefix-match map.
-	s.expectMapFileContains(prefixMap, "/a")
-	s.expectMapFileContains(prefixMap, "/b")
+	// Both hosts are routed independently (one listener-route entry each) and
+	// each rule's path is programmed in the prefix-match map, in the files and
+	// in HAProxy's runtime maps.
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
 }
 
 // DIAGNOSTIC: deleting an Ingress must purge its host->route entry from the
@@ -325,18 +317,15 @@ func (s *IngressTestSuite) Test_Ingress_MapClearedWhenIngressDeleted() {
 	s.CreateFixtures(fixturePath, manifests)
 	defer s.CleanupFixtures(fixturePath, []string{"ingressclass.yaml", "http-echo.yaml"})
 
-	const exactMap = "hug_http_8080/listener_route_exact_match.map"
 	// ok/ingress.yaml routes host example.ingress.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
-	s.expectMapFileContains(exactMap, "example.ingress")
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
 
-	// Delete only the Ingress: its listener route entry must disappear.
+	// Delete only the Ingress: its listener route entry must disappear from the
+	// files and from HAProxy's runtime maps, so the deleted host cannot be
+	// routed to a backend that is gone.
 	s.CleanupFixtures(fixturePath, []string{"ingress.yaml"})
-	if !utils.WaitFor(s.IntTest().Ctx, interval, timeout, func() bool {
-		return !s.mapFileContains(exactMap, "example.ingress")
-	}) {
-		s.T().Fatalf("listener route map still contains example.ingress after Ingress deletion")
-	}
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations-after-ingress-deletion", "maps"))
 }
 
 // A wildcard host ("*.<suffix>") must be routed through the listener route
@@ -353,14 +342,10 @@ func (s *IngressTestSuite) Test_Ingress_WildcardHostRoutesToWildcardMap() {
 	// Barrier: the Ingress is accepted and its backend built.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
 
-	const exactMap = "hug_http_8080/listener_route_exact_match.map"
-	const wildcardMap = "hug_http_8080/listener_route_wildcard_match.map"
-
-	// The wildcard host lands in the wildcard-match map (as a reversed suffix)...
-	s.expectMapFileContains(wildcardMap, "wildcard")
-	// ...and never in the exact-match map.
-	s.Require().False(s.mapFileContains(exactMap, "wildcard"),
-		"a wildcard host must not appear in the exact-match map")
+	// The expected maps hold the wildcard host in listener_route_wildcard_match
+	// (as a reversed suffix) and leave listener_route_exact_match empty, in the
+	// files and in HAProxy's runtime maps.
+	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
 }
 
 // An Ingress may pair several hosts with their own TLS certificates. HUG loads

@@ -1,0 +1,2 @@
+default/ing:gateway_http/e2e-tests-ingress/ing:ingress-multihost:0/a/ hug_e2e-tests-ingress_http-echo_80__
+default/ing:gateway_http/e2e-tests-ingress/ing:ingress-multihost:1/b/ hug_e2e-tests-ingress_http-echo_80__

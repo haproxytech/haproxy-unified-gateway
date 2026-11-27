@@ -107,44 +107,6 @@ func (s *IngressSuite) expectIngressLBHostname(name, hostname string) {
 	}
 }
 
-// mapFileContains reports whether any line of the given map file contains the
-// value (a path or a host). It matches on the value as a line substring rather
-// than the full "key value" line, so it does not depend on the backend's
-// filter-hash name.
-func (s *IngressSuite) mapFileContains(mapRelPath, value string) bool {
-	lines, err := s.GetMapFileFrom(mapRelPath)
-	if err != nil {
-		return false
-	}
-	for _, l := range lines {
-		if strings.Contains(l, value) {
-			return true
-		}
-	}
-	return false
-}
-
-// expectMapFileContains waits until the given map file has a line containing the
-// value.
-func (s *IngressSuite) expectMapFileContains(mapRelPath, value string) {
-	if !utils.WaitFor(s.IntTest().Ctx, interval, timeout, func() bool {
-		return s.mapFileContains(mapRelPath, value)
-	}) {
-		s.T().Fatalf("expected map %q to contain %q", mapRelPath, value)
-	}
-}
-
-// expectMapFileExists waits until the given map file exists (readable), which
-// implies its frontend has been programmed.
-func (s *IngressSuite) expectMapFileExists(mapRelPath string) {
-	if !utils.WaitFor(s.IntTest().Ctx, interval, timeout, func() bool {
-		_, err := s.GetMapFileFrom(mapRelPath)
-		return err == nil
-	}) {
-		s.T().Fatalf("expected map file %q to exist", mapRelPath)
-	}
-}
-
 // expectMapDirAbsent asserts that no maps directory with the given name exists.
 // It guards against an empty-named frontend ("hug_"), which appeared when a
 // synthetic listener with no virtual listener name was written to.

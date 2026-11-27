@@ -1,0 +1,2 @@
+default/ing:gateway_http/a.ingress default/ing:gateway_http/e2e-tests-ingress/ing:ingress-multihost:0
+default/ing:gateway_http/b.ingress default/ing:gateway_http/e2e-tests-ingress/ing:ingress-multihost:1
