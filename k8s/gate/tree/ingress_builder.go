@@ -154,6 +154,11 @@ func (b *IngressBuilderImpl) processIngressUpdate(key types.NamespacedName, rawI
 		slog.String("ingress", key.String()),
 		slog.Int("syntheticRoutes", len(routes)),
 	)
+	// The synthetic route set is derived from the whole Ingress, so an update
+	// that removed a rule or the default backend leaves a route the new object
+	// no longer produces. Purge the previous set first; the routes still
+	// produced are re-published below and overwrite their deletion.
+	b.deleteRoutesForIngress(key)
 	for routeKey, route := range routes {
 		b.ClusterStore.Updates.HTTPRoutes[routeKey] = store.Update[*gatewayv1.HTTPRoute]{
 			NewObject: route,
