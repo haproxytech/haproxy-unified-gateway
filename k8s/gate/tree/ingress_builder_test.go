@@ -376,6 +376,52 @@ func TestComputeTreeUpdatesReevaluatesOnIngressClassChange(t *testing.T) {
 	})
 }
 
+// An Ingress update derives its synthetic route set from the whole object. When
+// the update drops a route the previous version produced (here the default
+// backend), that route must be deleted, or its map entry keeps routing traffic
+// to a backend the new object no longer references.
+func TestComputeTreeUpdatesPurgesSyntheticRoutesNoLongerProduced(t *testing.T) {
+	const ns = "app"
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	ingress := mkIngressWithRule(ns, "web", "hug")
+	ingKey := types.NamespacedName{Namespace: ingress.Namespace, Name: ingress.Name}
+	ruleKey := types.NamespacedName{Namespace: ns, Name: utils.MangleIngressName(ingress, "0")}
+	defaultKey := types.NamespacedName{Namespace: ns, Name: utils.MangleIngressName(ingress, "default")}
+
+	updates := store.NewClusterUpdates()
+	updates.Ingresses = map[types.NamespacedName]store.Update[*networkingv1.Ingress]{
+		ingKey: {Status: store.StatusUpserted, NewObject: ingress},
+	}
+	cs := &store.ClusterStore{
+		Ingresses: map[types.NamespacedName]*networkingv1.Ingress{ingKey: ingress},
+		IngressClasses: map[types.NamespacedName]*networkingv1.IngressClass{
+			{Name: "hug"}: mkIngressClass(ingressClassFixture{name: "hug", controller: CONTROLLER}),
+		},
+		Updates: updates,
+	}
+	// The previous cycle built both the rule route and the default-backend one.
+	gt := &GateTree{HTTPRoutes: map[types.NamespacedName]*HTTPRoute{
+		ruleKey:    {K8sResource: &gatewayv1.HTTPRoute{Namespace: ns, Name: ruleKey.Name}},
+		defaultKey: {K8sResource: &gatewayv1.HTTPRoute{Namespace: ns, Name: defaultKey.Name}},
+	}}
+	b := &IngressBuilderImpl{ControllerStore: &ControllerStore{
+		ClusterStore: cs,
+		GateTree:     gt,
+		Logger:       discard,
+	}}
+
+	b.ComputeTreeUpdates()
+
+	deleted, ok := cs.Updates.HTTPRoutes[defaultKey]
+	assert.True(t, ok, "the route the update no longer produces must be scheduled for deletion")
+	assert.Equal(t, store.StatusDeleted, deleted.Status)
+
+	updated, ok := cs.Updates.HTTPRoutes[ruleKey]
+	assert.True(t, ok, "the route the update still produces must be scheduled")
+	assert.Equal(t, store.StatusUpserted, updated.Status)
+}
+
 // kicIsIngressClassSupported is a faithful re-implementation of
 // kubernetes-ingress' store.K8s.IsIngressClassSupported (pkg/store/store.go). It
 // is the reference behaviour HUG's isIngressClassSupported must match. Kept as an
