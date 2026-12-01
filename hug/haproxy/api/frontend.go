@@ -95,7 +95,10 @@ func (c *clientNative) FrontendEdit(frontend models.Frontend) error {
 	if err != nil {
 		return err
 	}
-	if err := configuration.EditFrontend(frontend.Name, &frontend, c.activeTransaction, 0); err != nil {
+	// Updating only FrontendBase leaves the previous rule lists, ACLs and binds
+	// in the parser. Replace the whole structured model, including empty lists,
+	// so a policy change or removal cannot keep serving stale configuration.
+	if err := configuration.EditStructuredFrontend(frontend.Name, &frontend, c.activeTransaction, 0); err != nil {
 		c.logger.LogAttrs(
 			context.Background(), slog.LevelError, "failed to edit frontend",
 			logging.LogAttrError(err),
