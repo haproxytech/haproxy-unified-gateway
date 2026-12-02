@@ -27,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 // tlsListener is a TLS listener on the test Gateway, in the given TLS mode.
@@ -79,8 +78,8 @@ func newTLSRouteFixture(t *testing.T, listeners ...gatewayv1.Listener) (*Control
 		},
 		ExtractGVK: func(obj client.Object) schema.GroupVersionKind {
 			switch obj.(type) {
-			case *gatewayv1alpha2.TLSRoute:
-				return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1alpha2", Kind: "TLSRoute"}
+			case *gatewayv1.TLSRoute:
+				return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "TLSRoute"}
 			case *gatewayv1.ListenerSet:
 				return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "ListenerSet"}
 			default:
@@ -99,9 +98,9 @@ func tlsRouteOn(gwKey client.ObjectKey, sectionName *gatewayv1.SectionName) (*TL
 		SectionName: sectionName,
 	}
 
-	r := NewTLSRoute(&gatewayv1alpha2.TLSRoute{
+	r := NewTLSRoute(&gatewayv1.TLSRoute{
 		Namespace: gwKey.Namespace, Name: "route",
-		Spec: gatewayv1alpha2.TLSRouteSpec{
+		Spec: gatewayv1.TLSRouteSpec{
 			CommonRouteSpec: gatewayv1.CommonRouteSpec{
 				ParentRefs: []gatewayv1.ParentReference{parentRef},
 			},
@@ -202,9 +201,9 @@ func TestTLSRouteRefusedListenerSetIsRefusedWithNoMatchingParent(t *testing.T) {
 		Namespace: &namespace,
 		Name:      "ls",
 	}
-	r := NewTLSRoute(&gatewayv1alpha2.TLSRoute{
+	r := NewTLSRoute(&gatewayv1.TLSRoute{
 		Namespace: "tenant", Name: "tlsroute",
-		Spec: gatewayv1alpha2.TLSRouteSpec{
+		Spec: gatewayv1.TLSRouteSpec{
 			CommonRouteSpec: gatewayv1.CommonRouteSpec{
 				ParentRefs: []gatewayv1.ParentReference{parentRef},
 			},

@@ -23,7 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 func TestRemovedParentsRemarkDependentRoutes(t *testing.T) {
@@ -64,7 +63,7 @@ func TestDeletedListenerSetRemarksUnmanagedRoutesWithoutOverwritingDeletion(t *t
 	ls.SetAsDeleted(slog.New(slog.DiscardHandler))
 	f.controllerStore.UnmanagedGateTree.HTTPRoutes = f.controllerStore.GateTree.HTTPRoutes
 	f.controllerStore.GateTree.HTTPRoutes = nil
-	f.controllerStore.ClusterStore.Updates.TLSRoutes[f.tlsViaListenerSetKey] = store.Update[*gatewayv1alpha2.TLSRoute]{Status: store.StatusDeleted}
+	f.controllerStore.ClusterStore.Updates.TLSRoutes[f.tlsViaListenerSetKey] = store.Update[*gatewayv1.TLSRoute]{Status: store.StatusDeleted}
 
 	f.builder.markRoutesOfRebuiltGateways()
 

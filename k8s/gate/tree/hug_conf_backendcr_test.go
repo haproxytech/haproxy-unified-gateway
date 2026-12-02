@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 func TestHugConfTrustedBackendCRNamespaces(t *testing.T) {
@@ -35,7 +34,7 @@ func TestHugConfTrustedBackendCRNamespaces(t *testing.T) {
 	newBuilder := func() *HugConfBuilderImpl {
 		gateTree := NewGateTree()
 		gateTree.HTTPRoutes[httpKey] = &HTTPRoute{K8sResource: &gatewayv1.HTTPRoute{}}
-		gateTree.TLSRoutes[tlsKey] = &TLSRoute{K8sResource: &gatewayv1alpha2.TLSRoute{}}
+		gateTree.TLSRoutes[tlsKey] = &TLSRoute{K8sResource: &gatewayv1.TLSRoute{}}
 		gateTree.TCPRoutes[tcpKey] = &TCPRoute{K8sResource: &gatewayv1.TCPRoute{}}
 		return &HugConfBuilderImpl{ControllerStore: &ControllerStore{
 			ClusterStore: &store.ClusterStore{Updates: store.NewClusterUpdates()},

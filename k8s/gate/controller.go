@@ -374,6 +374,70 @@ func listenerSetReferenceGrantPredicate() k8spredicate.Predicate {
 	return p
 }
 
+// tlsRouteControllerCfgs returns the TLSRoute controller registration, or none
+// when the cluster does not serve its CRD. Same probe rationale as ListenerSet.
+func tlsRouteControllerCfgs(ctx context.Context, cfg config.Configuration, mgr manager.Manager, extractGVK utilsk8s.ExtractGVK) []ctlrCfg {
+	gvk := extractGVK(objtypes.ObjectTypeTLSRoute)
+	installed, err := crdInstalled(mgr.GetRESTMapper(), gvk)
+	if !installed {
+		logCRDUnavailable(ctx, cfg, gvk, "TLSRoute CRD", "the TLSRoute controller is disabled", err)
+		return nil
+	}
+
+	dedicatedNs := utils.NewDedicatedNamespaces(cfg.Namespaces)
+	return []ctlrCfg{{
+		name:       "TLSRoute",
+		objectType: objtypes.ObjectTypeTLSRoute,
+		options: []Option{
+			WithK8sPredicate(
+				k8spredicate.And(
+					k8spredicate.GenerationChangedPredicate{},
+					predicate.NewNamespacePredicate(cfg.Namespaces),
+				),
+			),
+			// Watch Gateway
+			WithEnqueueFor([]enqueueForParams{
+				{
+					watchSource: objtypes.ObjectTypeGateway,
+					enqueueFunc: enqueueTLSRouteForGateway(dedicatedNs),
+					predicate: k8spredicate.And(
+						k8spredicate.ResourceVersionChangedPredicate{},
+						predicate.NewNamespacePredicate(cfg.Namespaces),
+					),
+				},
+				// Watch Services
+				{
+					watchSource: objtypes.ObjectTypeService,
+					enqueueFunc: enqueueTLSRouteForService(dedicatedNs),
+					predicate: k8spredicate.And(
+						k8spredicate.ResourceVersionChangedPredicate{},
+						predicate.NewNamespacePredicate(cfg.Namespaces),
+					),
+				},
+				// Watch Backend CRs — a Service-level backend-cr annotation may
+				// point a TLSRoute's target Service at this CR.
+				{
+					watchSource: objtypes.ObjectTypeBackend,
+					enqueueFunc: enqueueTLSRouteForBackendCR(dedicatedNs),
+					predicate: k8spredicate.And(
+						k8spredicate.ResourceVersionChangedPredicate{},
+						predicate.NewNamespacePredicate(cfg.Namespaces),
+					),
+				},
+				// Watch ReferenceGrants — cross-namespace backendRef access may change
+				{
+					watchSource: objtypes.ObjectTypeRefGrant,
+					enqueueFunc: enqueueTLSRouteForReferenceGrant,
+					predicate: k8spredicate.And(
+						k8spredicate.ResourceVersionChangedPredicate{},
+						predicate.NewNamespacePredicate(cfg.Namespaces),
+					),
+				},
+			}),
+		},
+	}}
+}
+
 // tcpRouteControllerCfgs returns the TCPRoute controller registration, or none
 // when the cluster does not serve its CRD. Same probe rationale as ListenerSet:
 // watching a Kind the cluster does not serve stalls the informer.
@@ -797,57 +861,6 @@ func registerControllers(ctx context.Context, extractGVK utilsk8s.ExtractGVK, cf
 			},
 		},
 		{
-			name:       "TLSRoute",
-			objectType: objtypes.ObjectTypeTLSRoute,
-			options: []Option{
-				WithK8sPredicate(
-					k8spredicate.And(
-						k8spredicate.GenerationChangedPredicate{},
-						predicate.NewNamespacePredicate(cfg.Namespaces),
-					),
-				),
-				// Watch Gateway
-				WithEnqueueFor([]enqueueForParams{
-					{
-						watchSource: objtypes.ObjectTypeGateway,
-						enqueueFunc: enqueueTLSRouteForGateway(dedicatedNs),
-						predicate: k8spredicate.And(
-							k8spredicate.ResourceVersionChangedPredicate{},
-							predicate.NewNamespacePredicate(cfg.Namespaces),
-						),
-					},
-					// Watch Services
-					{
-						watchSource: objtypes.ObjectTypeService,
-						enqueueFunc: enqueueTLSRouteForService(dedicatedNs),
-						predicate: k8spredicate.And(
-							k8spredicate.ResourceVersionChangedPredicate{},
-							predicate.NewNamespacePredicate(cfg.Namespaces),
-						),
-					},
-					// Watch Backend CRs — a Service-level backend-cr annotation may
-					// point a TLSRoute's target Service at this CR.
-					{
-						watchSource: objtypes.ObjectTypeBackend,
-						enqueueFunc: enqueueTLSRouteForBackendCR(dedicatedNs),
-						predicate: k8spredicate.And(
-							k8spredicate.ResourceVersionChangedPredicate{},
-							predicate.NewNamespacePredicate(cfg.Namespaces),
-						),
-					},
-					// Watch ReferenceGrants — cross-namespace backendRef access may change
-					{
-						watchSource: objtypes.ObjectTypeRefGrant,
-						enqueueFunc: enqueueTLSRouteForReferenceGrant,
-						predicate: k8spredicate.And(
-							k8spredicate.ResourceVersionChangedPredicate{},
-							predicate.NewNamespacePredicate(cfg.Namespaces),
-						),
-					},
-				}),
-			},
-		},
-		{
 			name:       "ReferenceGrant",
 			objectType: objtypes.ObjectTypeRefGrant,
 			options: []Option{
@@ -884,6 +897,9 @@ func registerControllers(ctx context.Context, extractGVK utilsk8s.ExtractGVK, cf
 	// TCPRoute is part of the Gateway API standard channel as well, with the same
 	// CRD-served-or-skip rule as ListenerSet.
 	controllerRegisterCfgs = append(controllerRegisterCfgs, tcpRouteControllerCfgs(ctx, cfg, mgr, extractGVK)...)
+
+	// TLSRoute is v1 since gateway-api v1.5, same CRD-served-or-skip rule.
+	controllerRegisterCfgs = append(controllerRegisterCfgs, tlsRouteControllerCfgs(ctx, cfg, mgr, extractGVK)...)
 
 	for _, registerConfig := range controllerRegisterCfgs {
 		params := registerParams{

@@ -23,7 +23,6 @@ import (
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 // onDeletedSubsystemBackendCR removes every Backend CR trust when the HugConf
@@ -74,7 +73,7 @@ func (b *HugConfBuilderImpl) setTrustedBackendCRNamespaces(namespaces []string) 
 	}
 	for key, route := range b.GateTree.TLSRoutes {
 		if _, pending := updates.TLSRoutes[key]; !pending && route != nil && route.K8sResource != nil {
-			updates.TLSRoutes[key] = store.Update[*gatewayv1alpha2.TLSRoute]{NewObject: route.K8sResource, Status: store.StatusUpserted}
+			updates.TLSRoutes[key] = store.Update[*gatewayv1.TLSRoute]{NewObject: route.K8sResource, Status: store.StatusUpserted}
 		}
 	}
 	for key, route := range b.GateTree.TCPRoutes {

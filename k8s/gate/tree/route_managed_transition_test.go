@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	v1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 )
@@ -97,7 +96,7 @@ func TestRouteManagedTransitionMovesItBetweenTrees(t *testing.T) {
 	})
 
 	t.Run("TLSRoute", func(t *testing.T) {
-		route := NewTLSRoute(&v1alpha2.TLSRoute{
+		route := NewTLSRoute(&gatewayv1.TLSRoute{
 			Namespace: routeKey.Namespace, Name: routeKey.Name,
 		}, "gate.haproxy.org/hug")
 		builder := &TLSRouteBuilderImpl{ControllerStore: newStore()}

@@ -21,13 +21,12 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	"sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 type TLSRouteRule struct {
 	// CheckBackendRef contains the result of the BackendRef checks for each BackendRef
 	CheckBackendRef utils.KeyMap[gatewayv1.BackendObjectReference, CheckResult]
-	K8sResource     v1alpha2.TLSRouteRule
+	K8sResource     gatewayv1.TLSRouteRule
 	Valid           bool
 }
 
@@ -86,7 +85,7 @@ func (r *TLSRouteRule) checkBackendRef(tlsRoute *TLSRoute, controllerStore Contr
 
 // ServiceNsNameKey returns the service Ns/Name
 // If the backendRef namespace is empty or nil, fills with the Route Namesapce
-func ServiceNsNameKeyTlSRoute(tlsRoute *v1alpha2.TLSRoute, backendRef gatewayv1.BackendObjectReference) client.ObjectKey {
+func ServiceNsNameKeyTlSRoute(tlsRoute *gatewayv1.TLSRoute, backendRef gatewayv1.BackendObjectReference) client.ObjectKey {
 	if backendRef.Namespace == nil || *backendRef.Namespace == "" {
 		return types.NamespacedName{
 			Namespace: tlsRoute.Namespace,

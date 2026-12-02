@@ -26,7 +26,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	"sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 // syntheticRouteNamePrefix prefixes the name of every synthetic HTTPRoute.
@@ -296,10 +295,6 @@ func ConvertSliceWithFunc[U, V any](arg []U, f func(U) V) []V {
 		result[i] = f(v)
 	}
 	return result
-}
-
-func ConvertV1Alpha2HostnameToString(hostname v1alpha2.Hostname) string {
-	return string(hostname)
 }
 
 // MangleIngressName builds the collision-free name of a synthetic HTTPRoute,

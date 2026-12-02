@@ -43,7 +43,6 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 type BackendOwnerType string
@@ -703,7 +702,7 @@ func (bo *BackendReferencedBy) addHTTPRoute(backendName string, routeKey k8stype
 	return nil
 }
 
-func (bo *BackendReferencedBy) addTLSRoute(backendName string, routeKey k8stypes.NamespacedName, route *gatewayv1alpha2.TLSRoute) error {
+func (bo *BackendReferencedBy) addTLSRoute(backendName string, routeKey k8stypes.NamespacedName, route *gatewayv1.TLSRoute) error {
 	if route == nil {
 		return errors.New("nil route")
 	}

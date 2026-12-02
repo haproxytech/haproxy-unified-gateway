@@ -8,10 +8,10 @@ import (
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"sigs.k8s.io/gateway-api/apis/v1alpha2"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
-func (s *StatusUpdaterImpl) writeTLSRouteStatus(ctx context.Context, params StatusUpdateParams[*v1alpha2.TLSRoute]) {
+func (s *StatusUpdaterImpl) writeTLSRouteStatus(ctx context.Context, params StatusUpdateParams[*gatewayv1.TLSRoute]) {
 	err := wait.ExponentialBackoffWithContext(
 		ctx,
 		wait.Backoff{

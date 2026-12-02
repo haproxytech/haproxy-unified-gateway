@@ -29,7 +29,6 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 // testBackendExtractGVK resolves the HUG Backend object type to its GVK, enough
@@ -351,7 +350,7 @@ func TestDropTLSRouteBackendsKeepsBackendOwnedByHTTPRoute(t *testing.T) {
 	if err := mgr.backendOwners.addHTTPRoute(beName, httpRoute, &gatewayv1.HTTPRoute{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.backendOwners.addTLSRoute(beName, tlsRoute, &gatewayv1alpha2.TLSRoute{}); err != nil {
+	if err := mgr.backendOwners.addTLSRoute(beName, tlsRoute, &gatewayv1.TLSRoute{}); err != nil {
 		t.Fatal(err)
 	}
 

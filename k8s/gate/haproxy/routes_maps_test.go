@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 // Two homonymous routes served on distinct frontends. Their map values deliberately
@@ -64,16 +63,16 @@ func newRouteMapsFixture(t *testing.T) *routeMapsFixture {
 	httpRoute.Listeners.Set(parentRef, []*tree.Listener{listener("http_8080", gatewayv1.HTTPProtocolType)})
 	httpRoute.Rules = []*tree.HTTPRouteRule{backendRefsRule(nil, blockedPrefixMatches(),
 		[]gatewayv1.HTTPBackendRef{{BackendObjectReference: ref}}, true)}
-	tlsRoute := tree.NewTLSRoute(&gatewayv1alpha2.TLSRoute{
+	tlsRoute := tree.NewTLSRoute(&gatewayv1.TLSRoute{
 		Namespace: key.Namespace, Name: key.Name,
-		Spec: gatewayv1alpha2.TLSRouteSpec{Hostnames: []gatewayv1.Hostname{"example.com"}},
+		Spec: gatewayv1.TLSRouteSpec{Hostnames: []gatewayv1.Hostname{"example.com"}},
 	}, "controller")
 	tlsRoute.Valid = true
 	tlsRoute.Listeners.Set(parentRef, []*tree.Listener{listener("tls_8443", gatewayv1.TLSProtocolType)})
 	checks := utils.NewKeyMap[gatewayv1.BackendObjectReference, tree.CheckResult](utils.BackendObjectReferenceToKey)
 	checks.Set(ref, tree.CheckResult{Valid: true})
 	tlsRoute.Rules = []*tree.TLSRouteRule{{
-		K8sResource:     gatewayv1alpha2.TLSRouteRule{BackendRefs: []gatewayv1.BackendRef{{BackendObjectReference: ref}}},
+		K8sResource:     gatewayv1.TLSRouteRule{BackendRefs: []gatewayv1.BackendRef{{BackendObjectReference: ref}}},
 		CheckBackendRef: checks,
 		Valid:           true,
 	}}

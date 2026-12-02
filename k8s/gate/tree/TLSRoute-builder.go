@@ -24,7 +24,6 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	"sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 var _ Builder = &TLSRouteBuilderImpl{}
@@ -79,7 +78,7 @@ func (b *TLSRouteBuilderImpl) computeGateTreeUpdates() {
 	}
 }
 
-func (b *TLSRouteBuilderImpl) computeTreeGatewayUpdate(gwKey client.ObjectKey, routeUpdate store.Update[*v1alpha2.TLSRoute]) {
+func (b *TLSRouteBuilderImpl) computeTreeGatewayUpdate(gwKey client.ObjectKey, routeUpdate store.Update[*gatewayv1.TLSRoute]) {
 	// here we check if its valid, if ref object exists and all checks
 	var treeTLSRoute *TLSRoute
 	alreadyManagedTreeRoute, alreadyManagedTreeRouteOK := b.GateTree.TLSRoutes[gwKey]
