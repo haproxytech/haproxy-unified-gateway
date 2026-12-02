@@ -34,7 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 )
 
@@ -485,7 +484,7 @@ func enqueueTLSRouteForService(dns utils.DedicatedNamespaces) func(ctrlclient cl
 			var requests []reconcile.Request
 
 			// TLSRoutes
-			routeList := &gatewayv1alpha2.TLSRouteList{}
+			routeList := &gatewayv1.TLSRouteList{}
 
 			listOpts := &client.ListOptions{}
 			if err := ctrlclient.List(ctx, routeList, listOpts); err != nil {
@@ -528,7 +527,7 @@ func enqueueTLSRoutesForParentKind(kind utilsk8s.ParentRefKind, dns utils.Dedica
 			var requests []reconcile.Request
 
 			// TLSRoutes
-			routeList := &gatewayv1alpha2.TLSRouteList{}
+			routeList := &gatewayv1.TLSRouteList{}
 
 			listOpts := &client.ListOptions{}
 			if err := ctrlclient.List(ctx, routeList, listOpts); err != nil {
@@ -885,7 +884,7 @@ func listenerSetRequests(dns utils.DedicatedNamespaces, listenerSets []gatewayv1
 // that have a cross-namespace backendRef pointing to the changed ReferenceGrant's namespace.
 func enqueueTLSRouteForReferenceGrant(ctrlclient client.Client, _ utilsk8s.ExtractGVK) handler.MapFunc {
 	return func(ctx context.Context, o client.Object) []reconcile.Request {
-		routeList := &gatewayv1alpha2.TLSRouteList{}
+		routeList := &gatewayv1.TLSRouteList{}
 		if err := ctrlclient.List(ctx, routeList); err != nil {
 			return nil
 		}
@@ -908,7 +907,7 @@ func enqueueTLSRouteForReferenceGrant(ctrlclient client.Client, _ utilsk8s.Extra
 // targetNamespace: either a backendRef directly targets a resource in targetNamespace
 // from a different namespace, or one of its target Services carries a backend-cr
 // annotation resolving cross-namespace to targetNamespace (svcWithBackendCRInRGNamespace).
-func tlsRouteHasCrossNamespaceRefTo(route gatewayv1alpha2.TLSRoute, targetNamespace string, svcWithBackendCRInRGNamespace map[configuration.NamespaceNameValue]struct{}) bool {
+func tlsRouteHasCrossNamespaceRefTo(route gatewayv1.TLSRoute, targetNamespace string, svcWithBackendCRInRGNamespace map[configuration.NamespaceNameValue]struct{}) bool {
 	for _, rule := range route.Spec.Rules {
 		for _, backendRef := range rule.BackendRefs {
 			backendRefNs := backendRef.Namespace
@@ -938,7 +937,7 @@ func tlsRouteHasCrossNamespaceRefTo(route gatewayv1alpha2.TLSRoute, targetNamesp
 func enqueueTLSRouteForBackendCR(dns utils.DedicatedNamespaces) func(ctrlclient client.Client, extractGVK utilsk8s.ExtractGVK) handler.MapFunc {
 	return func(ctrlclient client.Client, _ utilsk8s.ExtractGVK) handler.MapFunc {
 		return func(ctx context.Context, o client.Object) []reconcile.Request {
-			routeList := &gatewayv1alpha2.TLSRouteList{}
+			routeList := &gatewayv1.TLSRouteList{}
 			if err := ctrlclient.List(ctx, routeList); err != nil {
 				return nil
 			}
@@ -968,7 +967,7 @@ func enqueueTLSRouteForBackendCR(dns utils.DedicatedNamespaces) func(ctrlclient 
 
 // tlsRouteUsesServiceBackendCR reports whether any backendRef of the route targets one of
 // the Services in annotatedSvcs (Services whose backend-cr annotation points at a given CR).
-func tlsRouteUsesServiceBackendCR(route *gatewayv1alpha2.TLSRoute, annotatedSvcs map[types.NamespacedName]struct{}) bool {
+func tlsRouteUsesServiceBackendCR(route *gatewayv1.TLSRoute, annotatedSvcs map[types.NamespacedName]struct{}) bool {
 	for _, rule := range route.Spec.Rules {
 		for _, backendRef := range rule.BackendRefs {
 			svcNsName := utils.GetNamespacedName(backendRef.Name, backendRef.Namespace, route.Namespace)

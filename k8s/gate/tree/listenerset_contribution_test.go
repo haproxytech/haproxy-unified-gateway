@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 // contributionFixture is one Gateway that allows ListenerSets from anywhere, plus
@@ -84,8 +83,8 @@ func newContributionFixtureWithPolicy(t *testing.T, allowed *gatewayv1.AllowedLi
 			return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "ListenerSet"}
 		case *gatewayv1.HTTPRoute:
 			return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "HTTPRoute"}
-		case *gatewayv1alpha2.TLSRoute:
-			return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1alpha2", Kind: "TLSRoute"}
+		case *gatewayv1.TLSRoute:
+			return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "TLSRoute"}
 		default:
 			return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "Gateway"}
 		}

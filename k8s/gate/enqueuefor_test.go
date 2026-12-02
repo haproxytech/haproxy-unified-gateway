@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 )
 
@@ -201,15 +200,15 @@ func TestHTTPRouteHasCrossNamespaceRefTo(t *testing.T) {
 
 // tlsRouteToServiceNs builds a TLSRoute whose single backendRef targets svcName,
 // with an explicit svcNs when non-empty (a cross-namespace Service reference).
-func tlsRouteToServiceNs(routeNs, svcName, svcNs string) *gatewayv1alpha2.TLSRoute {
+func tlsRouteToServiceNs(routeNs, svcName, svcNs string) *gatewayv1.TLSRoute {
 	ref := gatewayv1.BackendObjectReference{Name: gatewayv1.ObjectName(svcName)}
 	if svcNs != "" {
 		ns := gatewayv1.Namespace(svcNs)
 		ref.Namespace = &ns
 	}
-	return &gatewayv1alpha2.TLSRoute{
+	return &gatewayv1.TLSRoute{
 		Namespace: routeNs, Name: "r",
-		Spec: gatewayv1alpha2.TLSRouteSpec{Rules: []gatewayv1alpha2.TLSRouteRule{{
+		Spec: gatewayv1.TLSRouteSpec{Rules: []gatewayv1.TLSRouteRule{{
 			BackendRefs: []gatewayv1.BackendRef{{BackendObjectReference: ref}},
 		}}},
 	}
@@ -327,7 +326,7 @@ func TestEnqueueTLSRouteForBackendCR(t *testing.T) {
 func newScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{apiv1.AddToScheme, gatewayv1.Install, gatewayv1alpha2.Install, gatewayv1beta1.Install} {
+	for _, add := range []func(*runtime.Scheme) error{apiv1.AddToScheme, gatewayv1.Install, gatewayv1beta1.Install} {
 		if err := add(scheme); err != nil {
 			t.Fatalf("scheme: %v", err)
 		}

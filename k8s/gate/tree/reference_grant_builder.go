@@ -3,7 +3,6 @@ package tree
 import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	v1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 var _ Builder = &ReferenceGrantBuilderImpl{}
@@ -97,7 +96,7 @@ func (b *ReferenceGrantBuilderImpl) recheckGrantDependents() {
 		if !tlsRouteReferencesNamespace(route, namespaces) {
 			continue
 		}
-		b.controllerStore.ClusterStore.Updates.TLSRoutes[routeKey] = store.Update[*v1alpha2.TLSRoute]{
+		b.controllerStore.ClusterStore.Updates.TLSRoutes[routeKey] = store.Update[*gatewayv1.TLSRoute]{
 			NewObject: route.K8sResource,
 			OldObject: route.K8sResource,
 			Status:    store.StatusUpserted,

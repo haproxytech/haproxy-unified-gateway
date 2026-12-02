@@ -26,7 +26,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 func runListenerSetTreeCycle(builder *GateTreeBuilder) {
@@ -43,7 +42,6 @@ func TestListenerSetAttachedRoutesFollowRouteOnlyChanges(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	scheme := runtime.NewScheme()
 	require.NoError(t, gatewayv1.Install(scheme))
-	require.NoError(t, gatewayv1alpha2.Install(scheme))
 	cs := &tree.ControllerStore{
 		Logger: logger, ControllerName: "controller", PortBinder: caps.Static(1024, false),
 		ExtractGVK:   utilsk8s.NewExtractGKV(scheme, logger),
@@ -98,13 +96,13 @@ func TestListenerSetAttachedRoutesFollowRouteOnlyChanges(t *testing.T) {
 		Spec: gatewayv1.HTTPRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{parent("http")}}},
 	}
 	tlsKey := client.ObjectKey{Namespace: "tenant", Name: "tls"}
-	tlsRoute := &gatewayv1alpha2.TLSRoute{
+	tlsRoute := &gatewayv1.TLSRoute{
 		Namespace: tlsKey.Namespace, Name: tlsKey.Name,
-		Spec: gatewayv1alpha2.TLSRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{parent("tls")}}},
+		Spec: gatewayv1.TLSRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{parent("tls")}}},
 	}
 	cs.ClusterStore.Updates = store.NewClusterUpdates()
 	cs.ClusterStore.Updates.HTTPRoutes[httpKey] = store.Update[*gatewayv1.HTTPRoute]{NewObject: httpRoute, Status: store.StatusUpserted}
-	cs.ClusterStore.Updates.TLSRoutes[tlsKey] = store.Update[*gatewayv1alpha2.TLSRoute]{NewObject: tlsRoute, Status: store.StatusUpserted}
+	cs.ClusterStore.Updates.TLSRoutes[tlsKey] = store.Update[*gatewayv1.TLSRoute]{NewObject: tlsRoute, Status: store.StatusUpserted}
 	runListenerSetTreeCycle(&builder)
 	require.True(t, cs.GateTree.HTTPRoutes[httpKey].Valid)
 	require.True(t, cs.GateTree.TLSRoutes[tlsKey].Valid)
@@ -117,7 +115,7 @@ func TestListenerSetAttachedRoutesFollowRouteOnlyChanges(t *testing.T) {
 
 	cs.ClusterStore.Updates = store.NewClusterUpdates()
 	cs.ClusterStore.Updates.HTTPRoutes[httpKey] = store.Update[*gatewayv1.HTTPRoute]{OldObject: httpRoute, Status: store.StatusDeleted}
-	cs.ClusterStore.Updates.TLSRoutes[tlsKey] = store.Update[*gatewayv1alpha2.TLSRoute]{OldObject: tlsRoute, Status: store.StatusDeleted}
+	cs.ClusterStore.Updates.TLSRoutes[tlsKey] = store.Update[*gatewayv1.TLSRoute]{OldObject: tlsRoute, Status: store.StatusDeleted}
 	runListenerSetTreeCycle(&builder)
 	for _, entry := range cs.GateTree.ListenerSets[lsKey].Entries {
 		assert.Zero(t, entry.AttachedRoutes, "deleted route must be removed before any feedback")

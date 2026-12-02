@@ -12,12 +12,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	"sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 type TLSRoute struct {
 	// K8sResource is the source resource.
-	K8sResource *v1alpha2.TLSRoute
+	K8sResource *gatewayv1.TLSRoute
 	// selected listener
 	Listeners utils.KeyMap[gatewayv1.ParentReference, []*Listener] // map[parentRef]
 	// Rules
@@ -34,7 +33,7 @@ type TLSRoute struct {
 	Valid bool
 }
 
-func NewTLSRoute(k8sObject *v1alpha2.TLSRoute, controllerName string) *TLSRoute {
+func NewTLSRoute(k8sObject *gatewayv1.TLSRoute, controllerName string) *TLSRoute {
 	return &TLSRoute{
 		K8sResource: k8sObject,
 		TreeStatus: TreeUpdate[TLSRoute]{
@@ -55,7 +54,7 @@ func NewTLSRoute(k8sObject *v1alpha2.TLSRoute, controllerName string) *TLSRoute 
 }
 
 // SetAsUpserted marks the HTTPRoute as upserted in the GateTree.
-func (r *TLSRoute) SetAsUpserted(logger *slog.Logger, newK8sResource *v1alpha2.TLSRoute) {
+func (r *TLSRoute) SetAsUpserted(logger *slog.Logger, newK8sResource *gatewayv1.TLSRoute) {
 	setResourceStatus(logger, r, newK8sResource, store.StatusUpserted)
 	r.K8sResource = newK8sResource
 }

@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 // rebuiltGatewayFixture is an upserted Gateway, one ListenerSet attached to it, and three
@@ -67,9 +66,9 @@ func newRebuiltGatewayFixture(t *testing.T) *rebuiltGatewayFixture {
 		gatewayv1.ParentReference{Namespace: &gwNs, Name: "other"})
 
 	tlsViaListenerSetKey := client.ObjectKey{Namespace: "tenant", Name: "tls-route-via-listenerset"}
-	tlsViaListenerSet := NewTLSRoute(&gatewayv1alpha2.TLSRoute{
+	tlsViaListenerSet := NewTLSRoute(&gatewayv1.TLSRoute{
 		Namespace: "tenant", Name: "tls-route-via-listenerset",
-		Spec: gatewayv1alpha2.TLSRouteSpec{
+		Spec: gatewayv1.TLSRouteSpec{
 			CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{
 				Group: &lsGroup, Kind: &lsKind, Namespace: &lsNs, Name: gatewayv1.ObjectName(lsKey.Name),
 			}}},

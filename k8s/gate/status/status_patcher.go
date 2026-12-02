@@ -34,7 +34,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	"sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 type StatusPatcher interface {
@@ -528,7 +527,7 @@ type tlsRouteStatusPatcher struct {
 }
 
 func (sp *tlsRouteStatusPatcher) StatusEqual(obj client.Object) (bool, error) {
-	tlsRoute, ok := obj.(*v1alpha2.TLSRoute)
+	tlsRoute, ok := obj.(*gatewayv1.TLSRoute)
 	if !ok {
 		return false, fmt.Errorf("wrong type %T", obj)
 	}
@@ -543,7 +542,7 @@ func (sp *tlsRouteStatusPatcher) StatusEqual(obj client.Object) (bool, error) {
 }
 
 func (sp *tlsRouteStatusPatcher) SetStatus(obj client.Object) error {
-	tlsRoute, ok := obj.(*v1alpha2.TLSRoute)
+	tlsRoute, ok := obj.(*gatewayv1.TLSRoute)
 	if !ok {
 		return fmt.Errorf("wrong type %T", obj)
 	}
@@ -566,14 +565,14 @@ func (sp *tlsRouteStatusPatcher) SetStatus(obj client.Object) error {
 // sortRouteParentStatusByParentRef sorts a slice of RouteParentStatus by a
 // deterministic order based on their ParentReference fields.
 
-func FilterTLSRouteStatusByControllerName(tlsRouteStatus v1alpha2.TLSRouteStatus, controllerName string) v1alpha2.TLSRouteStatus {
+func FilterTLSRouteStatusByControllerName(tlsRouteStatus gatewayv1.TLSRouteStatus, controllerName string) gatewayv1.TLSRouteStatus {
 	filtered := make([]gatewayv1.RouteParentStatus, 0, len(tlsRouteStatus.RouteStatus.Parents))
 	for _, parent := range tlsRouteStatus.RouteStatus.Parents {
 		if parent.ControllerName == gatewayv1.GatewayController(controllerName) {
 			filtered = append(filtered, parent)
 		}
 	}
-	return v1alpha2.TLSRouteStatus{
+	return gatewayv1.TLSRouteStatus{
 		Parents: filtered,
 	}
 }

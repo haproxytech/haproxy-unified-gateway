@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	v1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 )
 
@@ -90,9 +89,9 @@ func TestGrantChangeRechecksCrossNamespaceDependents(t *testing.T) {
 	cs.GateTree.HTTPRoutes[otherRouteKey] = httpRouteWithRefs("other-ns", crossRef("elsewhere"))
 
 	cs.GateTree.TLSRoutes[tlsRouteKey] = &TLSRoute{
-		K8sResource: &v1alpha2.TLSRoute{Namespace: "app", Name: "tls-cross"},
+		K8sResource: &gatewayv1.TLSRoute{Namespace: "app", Name: "tls-cross"},
 		Rules: []*TLSRouteRule{{
-			K8sResource: v1alpha2.TLSRouteRule{
+			K8sResource: gatewayv1.TLSRouteRule{
 				BackendRefs: []gatewayv1.BackendRef{{BackendObjectReference: crossRef("infra")}},
 			},
 		}},

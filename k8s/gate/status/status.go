@@ -33,7 +33,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	"sigs.k8s.io/gateway-api/apis/v1alpha2"
 )
 
 const (
@@ -365,7 +364,7 @@ func (s *StatusUpdaterImpl) prepareTLSRouteUpdates(tlsRoutes map[types.Namespace
 			"Preparing status update",
 			logging.LogAttrResource(tlsRoute.K8sResource, s.config.extractGVK(tlsRoute.K8sResource)),
 		)
-		params := StatusUpdateParams[*v1alpha2.TLSRoute]{
+		params := StatusUpdateParams[*gatewayv1.TLSRoute]{
 			Object:        objtypes.ObjectTypeTLSRoute,
 			NsName:        types.NamespacedName{Name: tlsRoute.K8sResource.Name, Namespace: tlsRoute.K8sResource.Namespace},
 			StatusPatcher: newTLSRouteStatusPatcher(tlsRoute),

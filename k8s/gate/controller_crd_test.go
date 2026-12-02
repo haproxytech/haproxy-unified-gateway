@@ -40,6 +40,8 @@ func TestCRDInstalled(t *testing.T) {
 		Version: "v1",
 		Kind:    "ListenerSet",
 	}, gvk)
+	// TLSRoute must probe v1: standard CRDs do not serve v1alpha2.
+	require.Equal(t, "v1", utilsk8s.NewExtractGKV(scheme, slog.New(slog.DiscardHandler))(objtypes.ObjectTypeTLSRoute).Version)
 
 	t.Run("the cluster serves the Kind", func(t *testing.T) {
 		mapper := meta.NewDefaultRESTMapper(nil)

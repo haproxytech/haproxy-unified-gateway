@@ -19,7 +19,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 )
 
@@ -35,7 +34,7 @@ var (
 	ObjectTypeFrontendPolicy = &v3.FrontendPolicy{}
 	ObjectTypeGlobal         = &v3.Global{}
 	ObjectTypeDefaults       = &v3.Defaults{}
-	ObjectTypeTLSRoute       = &gatewayv1alpha2.TLSRoute{}
+	ObjectTypeTLSRoute       = &gatewayv1.TLSRoute{}
 	ObjectTypeTCPRoute       = &gatewayv1.TCPRoute{}
 	ObjectTypeRefGrant       = &gatewayv1beta1.ReferenceGrant{}
 	ObjectTypeIngress        = &networkingv1.Ingress{}
