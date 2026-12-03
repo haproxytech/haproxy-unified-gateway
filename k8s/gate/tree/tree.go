@@ -19,6 +19,8 @@ import (
 	"log/slog"
 	"sync"
 
+	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
+
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	rc "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/routes"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
@@ -41,6 +43,18 @@ type Builder interface {
 
 // GateTree is a Graph-like representation of Gateway API resources.
 type GateTree struct {
+	// FrontendPolicies holds, per policy, a copy of the object whose Status is what
+	// the cycle's resolution concluded for it: the policy HugConf selects and that
+	// was resolved, plus any policy whose acceptance must be cleared because it is
+	// no longer selected. The live objects stay in the cluster store; these copies
+	// exist so the status writer holds an immutable snapshot, as the tree's other
+	// nodes do for their own conditions.
+	FrontendPolicies map[types.NamespacedName]*v3.FrontendPolicy
+	// frontendPolicyStatusTargetsByVirtualListener records, per VirtualListener, where
+	// an application outcome is published. The resolution fixes that position once, so
+	// publishing does not have to find the policy again, nor re-derive the ancestor it
+	// has to write into.
+	frontendPolicyStatusTargetsByVirtualListener map[string]*frontendPolicyStatusTargets
 	// GatewayClasses holds the GatewayClasses resource that are accepted and ignored
 	GatewayClasses           map[types.NamespacedName]*GatewayClass
 	Gateways                 map[types.NamespacedName]*Gateway

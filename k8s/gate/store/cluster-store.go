@@ -48,6 +48,8 @@ type ClusterStore struct {
 	GatewayAPICRDs    map[types.NamespacedName]*metav1.PartialObjectMetadata
 	HugGates          map[types.NamespacedName]*v3.HugGate
 	BackendCRs        map[types.NamespacedName]*v3.Backend
+	FrontendCRs       map[types.NamespacedName]*v3.Frontend
+	FrontendPolicies  map[types.NamespacedName]*v3.FrontendPolicy
 	GlobalCRs         map[types.NamespacedName]*v3.Global
 	DefaultsCRs       map[types.NamespacedName]*v3.Defaults
 	HugConfs          map[types.NamespacedName]*v3.HugConf
@@ -84,6 +86,8 @@ func NewClusterStore() *ClusterStore {
 		GatewayAPICRDs:    make(map[types.NamespacedName]*metav1.PartialObjectMetadata),
 		HugGates:          make(map[types.NamespacedName]*v3.HugGate),
 		BackendCRs:        make(map[types.NamespacedName]*v3.Backend),
+		FrontendCRs:       make(map[types.NamespacedName]*v3.Frontend),
+		FrontendPolicies:  make(map[types.NamespacedName]*v3.FrontendPolicy),
 		GlobalCRs:         make(map[types.NamespacedName]*v3.Global),
 		DefaultsCRs:       make(map[types.NamespacedName]*v3.Defaults),
 		HugConfs:          make(map[types.NamespacedName]*v3.HugConf),
@@ -127,6 +131,8 @@ func NewClusterStoreUpdaterImpl(
 				extractGVK(&v1.ConfigMap{}):                     newObjectStoreImpl(clusterStore.ConfigMaps, clusterStore.Updates.ConfigMaps, logger),
 				extractGVK(&apiext.CustomResourceDefinition{}):  newObjectStoreImpl(clusterStore.GatewayAPICRDs, clusterStore.Updates.GatewayAPICRDs, logger),
 				extractGVK(&v3.HugGate{}):                       newObjectStoreImpl(clusterStore.HugGates, clusterStore.Updates.HugGates, logger),
+				extractGVK(&v3.Frontend{}):                      newObjectStoreImpl(clusterStore.FrontendCRs, clusterStore.Updates.FrontendCRs, logger),
+				extractGVK(&v3.FrontendPolicy{}):                newObjectStoreImpl(clusterStore.FrontendPolicies, clusterStore.Updates.FrontendPolicies, logger),
 				extractGVK(&v3.Backend{}):                       newObjectStoreImpl(clusterStore.BackendCRs, clusterStore.Updates.BackendCRs, logger),
 				extractGVK(&v3.Global{}):                        newObjectStoreImpl(clusterStore.GlobalCRs, clusterStore.Updates.GlobalCRs, logger),
 				extractGVK(&v3.Defaults{}):                      newObjectStoreImpl(clusterStore.DefaultsCRs, clusterStore.Updates.DefaultsCRs, logger),

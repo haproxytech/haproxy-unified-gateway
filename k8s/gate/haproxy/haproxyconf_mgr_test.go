@@ -94,7 +94,7 @@ func TestCommittedCycleIsNotReplayed(t *testing.T) {
 
 	require.NoError(t, mgr.ComputeDiffs(context.Background()))
 
-	got := mgr.GetDiffs()
+	got, _ := mgr.GetDiffs()
 	require.True(t, got.ReloadNeed, "the reload has to be retried")
 	require.Empty(t, got.Created.Frontends, "a committed creation must not be replayed")
 	require.Empty(t, got.Updated.Frontends, "a committed update must not be replayed")
@@ -120,7 +120,7 @@ func TestCommittedDeletionIsNotReplayedOverTheRecreation(t *testing.T) {
 	// The listener is back on the same port during this cycle.
 	require.NoError(t, mgr.configuration.upsertFrontend(mgr.logger, frontend, false))
 
-	got := mgr.GetDiffs()
+	got, _ := mgr.GetDiffs()
 	require.Empty(t, got.Deleted.Frontends,
 		"the committed deletion would delete the frontend this cycle re-creates")
 	require.Contains(t, got.Created.Frontends, frontend.Name)
@@ -164,7 +164,8 @@ func TestSuspendedReplayResumesWhenTheInputChangesAfterAReloadFailure(t *testing
 
 	require.False(t, mgr.replaySuspendedBecauseTheSameInputKeepsFailing,
 		"a corrected configuration stays hidden by GetDiffs until something else resumes it")
-	require.False(t, mgr.GetDiffs().IsConfigEmpty(), "the correction has to be sent")
+	diffsToApply, _ := mgr.GetDiffs()
+	require.False(t, diffsToApply.IsConfigEmpty(), "the correction has to be sent")
 }
 
 // A reload asked for by a cycle the API never committed is not part of the diff
@@ -179,7 +180,8 @@ func TestReloadRequestSurvivesAFailedTransaction(t *testing.T) {
 
 	require.NoError(t, mgr.ComputeDiffs(context.Background()))
 
-	require.True(t, mgr.GetDiffs().ReloadNeed, "the reload requested by the failed cycle is lost")
+	diffsToApply, _ := mgr.GetDiffs()
+	require.True(t, diffsToApply.ReloadNeed, "the reload requested by the failed cycle is lost")
 	require.True(t, mgr.HasConfigurationToRetry(), "the failed cycle has nothing left to retry")
 }
 

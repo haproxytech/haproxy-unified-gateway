@@ -83,6 +83,8 @@ type ControllerStore struct {
 	// cycle, kept to find the listeners whose verdict changed.
 	conflictsByPort         map[gatewayv1.PortNumber]conflictsByListener
 	previousConflictsByPort map[gatewayv1.PortNumber]conflictsByListener
+	// FrontendPolicyKey identifies the sole policy delegated by this instance's HugConf.
+	FrontendPolicyKey *types.NamespacedName
 	// from config
 	ControllerName string
 	// IngressClass is the value of --ingress.class used to select managed Ingresses.

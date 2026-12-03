@@ -64,6 +64,8 @@ type ClusterUpdates struct {
 	GatewayAPICRDs    map[types.NamespacedName]Update[*metav1.PartialObjectMetadata]
 	HugGates          map[types.NamespacedName]Update[*v3.HugGate]
 	BackendCRs        map[types.NamespacedName]Update[*v3.Backend]
+	FrontendCRs       map[types.NamespacedName]Update[*v3.Frontend]
+	FrontendPolicies  map[types.NamespacedName]Update[*v3.FrontendPolicy]
 	GlobalCRs         map[types.NamespacedName]Update[*v3.Global]
 	DefaultsCRs       map[types.NamespacedName]Update[*v3.Defaults]
 	HugConfs          map[types.NamespacedName]Update[*v3.HugConf]
@@ -89,6 +91,8 @@ func NewClusterUpdates() ClusterUpdates {
 		GatewayAPICRDs:    make(map[types.NamespacedName]Update[*metav1.PartialObjectMetadata]),
 		HugGates:          make(map[types.NamespacedName]Update[*v3.HugGate]),
 		BackendCRs:        make(map[types.NamespacedName]Update[*v3.Backend]),
+		FrontendCRs:       make(map[types.NamespacedName]Update[*v3.Frontend]),
+		FrontendPolicies:  make(map[types.NamespacedName]Update[*v3.FrontendPolicy]),
 		GlobalCRs:         make(map[types.NamespacedName]Update[*v3.Global]),
 		DefaultsCRs:       make(map[types.NamespacedName]Update[*v3.Defaults]),
 		HugConfs:          make(map[types.NamespacedName]Update[*v3.HugConf]),

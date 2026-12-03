@@ -70,6 +70,7 @@ func (b *HaproxyConfMgrImpl) onDeletedVirtualListener(vlName string, vListener *
 func (b *HaproxyConfMgrImpl) upsertFrontends(vListenerName string, vListener *tree.VirtualListener) error {
 	newFe, err := b.newFrontend(vListenerName, vListener)
 	if err != nil {
+		b.controllerStore.GateTree.PrepareFrontendPolicyStatusForConfigurationBuildFailure(vListenerName, err)
 		return err
 	}
 	if b.firstSync.flag {
@@ -93,6 +94,38 @@ func (b *HaproxyConfMgrImpl) upsertFrontends(vListenerName string, vListener *tr
 		b.logger.LogAttrs(context.Background(), slog.LevelError, "Failed to upsert frontend",
 			logging.LogAttrFrontendName(newFe.Name),
 			logging.LogAttrError(err))
+		// The configuration was composed and the transaction refused it: this is a
+		// failed application, not an invalid Frontend CR, so the policy keeps its
+		// selection and reports the failure on Programmed only.
+		b.controllerStore.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{vListenerName}, err)
+		return err
+	}
+
+	// A frontend rebuilt by this cycle can still have nothing to apply: upsertFrontend
+	// records a diff only when the model differs from the applied base, or when a
+	// listener of it asked to be reprogrammed. That is the ordinary case after a
+	// controller restart: the configuration file still carries the model the previous
+	// process applied, and each listener's Programmed condition, read back from the
+	// resource status, is already true at the current generation -- so nothing asks to
+	// reprogram it, and the rebuilt model equals the base.
+	//
+	// Such a frontend is absent from the submitted diff set, and GetDiffs derives the
+	// names of the policy-configured listeners from that set alone. The policy resolution
+	// republishes what the object already says for the current spec generation, so an
+	// outcome the previous process recorded survives the restart; but a status that was
+	// never written -- a crash between the commit and the status update -- or that was
+	// written for an older generation says nothing, and Pending would then stand for
+	// good.
+	//
+	// The absence of a diff is what proves nothing is left to apply: the running
+	// configuration, which is the diff base, already is the desired model. Record that
+	// outcome here. A frontend recorded as created or updated just above keeps waiting
+	// for the apply result, which reports its real outcome, and the call does nothing
+	// for a listener with no policy attachment.
+	_, creationPending := b.configuration.diffs.Created.Frontends[newFe.Name]
+	_, updatePending := b.configuration.diffs.Updated.Frontends[newFe.Name]
+	if !creationPending && !updatePending {
+		b.controllerStore.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{vListenerName}, nil)
 	}
 
 	// Drop what a listener this frontend used to serve wrote and it no longer serves,
@@ -347,6 +380,9 @@ func (b *HaproxyConfMgrImpl) newFrontend(vListenerName string, vListener *tree.V
 			fe.Binds = make(map[string]models.Bind)
 		}
 		fe.Binds[bind.Name] = bind
+	}
+	if vListener.FrontendPolicyAttachment != nil {
+		return mergeSelectedFrontendCR(fe, vListener.FrontendPolicyAttachment.FrontendCR)
 	}
 	return fe, nil
 }

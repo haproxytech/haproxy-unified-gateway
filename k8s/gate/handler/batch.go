@@ -234,7 +234,7 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 			logging.LogAttrError(err),
 		)
 	}
-	haproxyConfDiffs := h.haproxyConfBuilder.GetDiffs()
+	haproxyConfDiffs, virtualListenerNamesWithFrontendPolicyInThisSubmission := h.haproxyConfBuilder.GetDiffs()
 	h.recordDiffMetrics(haproxyConfDiffs)
 
 	// -------------
@@ -245,7 +245,12 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 	// ---------------
 	h.statusOnce.Do(func() { h.statusUpdater.Start(ctx) })
 	// Prepare the status updates from the Tree
-	statusUpdates := h.statusUpdater.PrepareStatusUpdate(ctx, gatetree.GatewayClasses, gatetree.Gateways, gatetree.HTTPRoutes, gatetree.TLSRoutes, gatetree.TCPRoutes, gatetree.ListenerSets)
+	statusUpdates := h.statusUpdater.PrepareStatusUpdate(
+		ctx,
+		gatetree.GatewayClasses, gatetree.Gateways, gatetree.HTTPRoutes,
+		gatetree.TLSRoutes, gatetree.TCPRoutes, gatetree.ListenerSets,
+		gatetree.FrontendPolicies,
+	)
 	// Now process them
 	h.statusUpdater.UpdateStatus(ctx, statusUpdates)
 
@@ -268,7 +273,7 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 			h.logger.LogAttrs(context.Background(), slog.LevelInfo, "[received] HUG => CONTROLLER: DIFFS (Done)")
 
 			// Forward the HUG result back as status feedback to the relevant Gateway/Route objects.
-			h.processResultFromDiffApplication(ctx, haproxyConfDiffs.ResultCh)
+			h.processResultFromDiffApplication(ctx, haproxyConfDiffs.ResultCh, virtualListenerNamesWithFrontendPolicyInThisSubmission)
 		}
 	}
 
@@ -350,7 +355,10 @@ func (h *eventHandlerImpl) waitDone(done <-chan struct{}) {
 // applyResultTimeout is the maximum time to wait for a result on ResultCh
 // after Done has been closed. The result may arrive slightly after Done in some
 // implementations, so we give a short grace period before giving up.
-const applyResultTimeout = 5 * time.Second
+//
+// A variable only so a test can shorten the wait: nothing in production assigns
+// it.
+var applyResultTimeout = 5 * time.Second
 
 // processResultFromDiffApplication waits up to applyResultTimeout for the result
 // of applying the configuration diffs, stamps the listener Programmed conditions
@@ -358,12 +366,15 @@ const applyResultTimeout = 5 * time.Second
 // manager so that a cycle that was not applied is kept and retried.
 func (h *eventHandlerImpl) processResultFromDiffApplication(
 	ctx context.Context, resultsFromTheApply chan diffs.HaproxyConfResult,
+	virtualListenerNamesWithFrontendPolicyInThisSubmission []string,
 ) {
 	select {
 	case result := <-resultsFromTheApply:
 		h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result ", slog.Any("result", result))
 		gatetree := h.treeBuilder.GetTree()
 		gatetree.UpdateListenerProgrammedConditions(h.logger, result.ObservedGenerationsByOwner, result.Err)
+		gatetree.PrepareFrontendPolicyProgrammedConditionsAfterApply(virtualListenerNamesWithFrontendPolicyInThisSubmission, result.Err)
+		h.statusUpdater.UpdateStatus(ctx, h.statusUpdater.PrepareFrontendPolicyStatusUpdate(gatetree.FrontendPolicies))
 		gateways, listenerSets := gatetree.RLockFeedbackView()
 		updates := h.statusUpdater.PrepareFeedbackStatusUpdate(ctx, result, gateways, listenerSets)
 		gatetree.RUnlockFeedbackView()
@@ -377,8 +388,14 @@ func (h *eventHandlerImpl) processResultFromDiffApplication(
 			context.Background(), slog.LevelWarn,
 			"timed out waiting for result from HUG on ResultCh",
 		)
-		// The outcome is unknown: replay next cycle rather than dropping the
-		// changes, since replaying the same diffs is idempotent.
+		// No result means no observed generations and no reported outcome, so
+		// nothing true can be said about the listeners or the resources: the
+		// Programmed feedback is skipped rather than guessed. The policy status is
+		// left as the cycle published it -- Pending -- for the same reason: the
+		// cycle may well have been applied, and claiming ApplicationFailed here
+		// would report a failure that did not necessarily happen.
+		// The outcome is unknown, so the diffs are replayed; the replay is
+		// idempotent, and its own result is what will report the outcome.
 		h.haproxyConfBuilder.RecordDiffApplicationOutcome(diffs.HaproxyConfResult{
 			Err: errors.New("timed out waiting for the HAProxy configuration apply result"),
 		})

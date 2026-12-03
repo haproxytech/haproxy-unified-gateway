@@ -746,6 +746,20 @@ func registerControllers(ctx context.Context, extractGVK utilsk8s.ExtractGVK, cf
 			},
 		},
 		{
+			name:       "FrontendCR",
+			objectType: objtypes.ObjectTypeFrontend,
+			options: []Option{WithK8sPredicate(k8spredicate.And(
+				k8spredicate.GenerationChangedPredicate{}, predicate.NewNamespacePredicate(cfg.Namespaces),
+			))},
+		},
+		{
+			name:       "FrontendPolicy",
+			objectType: objtypes.ObjectTypeFrontendPolicy,
+			options: []Option{WithK8sPredicate(k8spredicate.And(
+				k8spredicate.GenerationChangedPredicate{}, predicate.NewNamespacePredicate(cfg.Namespaces),
+			))},
+		},
+		{
 			name:       "BackendCR",
 			objectType: objtypes.ObjectTypeBackend,
 			options: []Option{

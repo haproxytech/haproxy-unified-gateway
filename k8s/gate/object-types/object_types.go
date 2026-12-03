@@ -24,21 +24,23 @@ import (
 )
 
 var (
-	ObjectTypeGatewayClass = &gatewayv1.GatewayClass{}
-	ObjectTypeGateway      = &gatewayv1.Gateway{}
-	ObjectTypeHTTPRoute    = &gatewayv1.HTTPRoute{}
-	ObjectTypeService      = &v1.Service{}
-	ObjectTypeSecret       = &v1.Secret{}
-	ObjectTypeHugGate      = &v3.HugGate{}
-	ObjectTypeBackend      = &v3.Backend{}
-	ObjectTypeGlobal       = &v3.Global{}
-	ObjectTypeDefaults     = &v3.Defaults{}
-	ObjectTypeTLSRoute     = &gatewayv1alpha2.TLSRoute{}
-	ObjectTypeTCPRoute     = &gatewayv1.TCPRoute{}
-	ObjectTypeRefGrant     = &gatewayv1beta1.ReferenceGrant{}
-	ObjectTypeIngress      = &networkingv1.Ingress{}
-	ObjectTypeIngressClass = &networkingv1.IngressClass{}
-	ObjectTypeListenerSet  = &gatewayv1.ListenerSet{}
+	ObjectTypeGatewayClass   = &gatewayv1.GatewayClass{}
+	ObjectTypeGateway        = &gatewayv1.Gateway{}
+	ObjectTypeHTTPRoute      = &gatewayv1.HTTPRoute{}
+	ObjectTypeService        = &v1.Service{}
+	ObjectTypeSecret         = &v1.Secret{}
+	ObjectTypeHugGate        = &v3.HugGate{}
+	ObjectTypeBackend        = &v3.Backend{}
+	ObjectTypeFrontend       = &v3.Frontend{}
+	ObjectTypeFrontendPolicy = &v3.FrontendPolicy{}
+	ObjectTypeGlobal         = &v3.Global{}
+	ObjectTypeDefaults       = &v3.Defaults{}
+	ObjectTypeTLSRoute       = &gatewayv1alpha2.TLSRoute{}
+	ObjectTypeTCPRoute       = &gatewayv1.TCPRoute{}
+	ObjectTypeRefGrant       = &gatewayv1beta1.ReferenceGrant{}
+	ObjectTypeIngress        = &networkingv1.Ingress{}
+	ObjectTypeIngressClass   = &networkingv1.IngressClass{}
+	ObjectTypeListenerSet    = &gatewayv1.ListenerSet{}
 
 	// ObjectTypeIngressBackendCR is a generic (unstructured) handle on the
 	// foreign kubernetes-ingress Backend CR. It is watched and stored
