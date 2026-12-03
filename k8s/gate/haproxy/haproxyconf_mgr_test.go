@@ -257,3 +257,30 @@ func TestSuccessfulApplyForgetsTheRetry(t *testing.T) {
 	require.False(t, mgr.HasConfigurationToRetry())
 	require.Zero(t, mgr.consecutiveFailuresOfTheSameInput)
 }
+
+// TestFrontendPolicyListenerNamesAreDerivedPerCall pins what a reader has to be able to
+// assume from GetDiffs: the names are derived from the tree and the diff set of the
+// call, not accumulated, so a listener is named once -- including on a second call and
+// on the suspended replay path, which keeps the pending diff set instead of resetting
+// it.
+func TestFrontendPolicyListenerNamesAreDerivedPerCall(t *testing.T) {
+	mgr := newTestHaproxyConfMgr(t)
+	mgr.controllerStore.GateTree.VirtualListeners = map[string]*tree.VirtualListener{
+		"http_8080": {FrontendPolicyAttachment: &tree.FrontendPolicyAttachment{}},
+	}
+	frontendName := mgr.getFrontendName("http_8080")
+	mgr.configuration.diffs.Updated.Frontends[frontendName] = testFrontend(frontendName)
+
+	_, firstNames := mgr.GetDiffs()
+	_, secondNames := mgr.GetDiffs()
+
+	require.Equal(t, []string{"http_8080"}, firstNames)
+	require.Equal(t, []string{"http_8080"}, secondNames,
+		"a second call recomputes the names instead of extending the previous result")
+
+	// A listener without a policy is not named, and neither is one whose frontend this
+	// attempt does not carry.
+	mgr.controllerStore.GateTree.VirtualListeners["tcp_9000"] = &tree.VirtualListener{}
+	_, namesWithoutNewcomers := mgr.GetDiffs()
+	require.Equal(t, []string{"http_8080"}, namesWithoutNewcomers)
+}

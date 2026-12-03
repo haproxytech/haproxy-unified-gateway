@@ -15,6 +15,8 @@
 package haproxy
 
 import (
+	"io"
+	"log/slog"
 	"testing"
 
 	"github.com/haproxytech/client-native/v6/models"
@@ -102,4 +104,27 @@ func TestReconcilePendingDiffsAppliesToGlobalsAndDefaults(t *testing.T) {
 
 	require.True(t, c.diffs.Created.Globals[structured.GlobalKey].Daemon)
 	require.NotContains(t, c.diffs.Updated.Globals, structured.GlobalKey)
+}
+
+// TestUpsertingAnUnchangedFrontendRecordsNoDiff pins what makes the "no diff" repair
+// path of upsertFrontends reachable: upserting a section says an attempt was made, not
+// that anything changed. An identical model with no reprogramming request leaves both
+// diff sets empty, which is the ordinary state of a restarted controller whose
+// configuration file already carries the model and whose listeners are programmed.
+func TestUpsertingAnUnchangedFrontendRecordsNoDiff(t *testing.T) {
+	configuration := newTestConfiguration()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	require.NoError(t, configuration.upsertFrontend(logger, testFrontend("hug_http_8080"), false))
+	configuration.resetDiffs()
+
+	require.NoError(t, configuration.upsertFrontend(logger, testFrontend("hug_http_8080"), false))
+	require.Empty(t, configuration.diffs.Created.Frontends)
+	require.Empty(t, configuration.diffs.Updated.Frontends,
+		"an unchanged section records no update, so reaching upsertFrontends proves nothing was changed")
+
+	// One listener asking to be reprogrammed is enough to bring the update back, even
+	// with an identical model: the frontend has to be written again for it.
+	require.NoError(t, configuration.upsertFrontend(logger, testFrontend("hug_http_8080"), true))
+	require.Len(t, configuration.diffs.Updated.Frontends, 1)
 }
