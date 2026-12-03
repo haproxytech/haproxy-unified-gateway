@@ -13,7 +13,17 @@
 // limitations under the License.
 package storage
 
-import "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
+import (
+	"fmt"
+	"log/slog"
+
+	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
+	v1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
 
 type StructureType string
 
@@ -26,11 +36,65 @@ const (
 	// - /etc/unified.../certs/<namespace>/se/
 	// - /etc/unified.../certs/<namespace>/my/
 	StructureTypeCertDefault = "default"
+
 	// StructureTypeMapsDefault handles a default storage algorithm
 	// Default algorithm for Maps Storage
 	// TODO
 	StructureTypeMapsDefault = "default"
+
+	// StructureTypeMapsFlat handles a flat layout algorithm to stores the map files.
+	// see FlatMapsStorage for more information.
+	StructureTypeMapsFlat = "map-flat"
+
+	// StructureTypeCertFlat handles a flat layout algorithm to stores the cert list and cert files.
+	// see FlatCertificateStorage for more information.
+	StructureTypeCertFlat = "cert-flat"
 )
+
+//revive:disable:var-naming
+const (
+	PATH_EXACT_MAP                    = "path_exact"
+	PATH_PREFIX_MAP                   = "path_prefix"
+	PATH_REGEX_MAP                    = "path_regex"
+	SNI_MAP                           = "sni"
+	MAP_LISTENER_EXACT_MATCH          = "listener_exact_match"
+	MAP_LISTENER_WILDCARD_MATCH       = "listener_wildcard_match"
+	MAP_LISTENER_ROUTE_EXACT_MATCH    = "listener_route_exact_match"
+	MAP_LISTENER_ROUTE_WILDCARD_MATCH = "listener_route_wildcard_match"
+)
+
+var MapFilesTypes = []string{
+	PATH_EXACT_MAP,
+	PATH_PREFIX_MAP,
+	PATH_REGEX_MAP,
+	SNI_MAP,
+	MAP_LISTENER_EXACT_MATCH,
+	MAP_LISTENER_WILDCARD_MATCH,
+	MAP_LISTENER_ROUTE_EXACT_MATCH,
+	MAP_LISTENER_ROUTE_WILDCARD_MATCH,
+}
+
+type CertStorage interface {
+	// CertPath returns the FilePath for the a Certificate
+	CertPath(secretKey client.ObjectKey) futils.FilePath
+	// NewCertificateData returns the new CertificateData for a given secret
+	NewCertificateData(secret *v1.Secret) (certificate.CertificateData, error)
+	WriteOnDisk(certData certificate.CertificateData) error
+	DeleteFromDisk(certData certificate.CertificateData) error
+	// DeleteEmptyCertsDir checks and deletes subdirectories directly
+	// under the certs Base Dir (namespace level)
+	DeleteEmptyCertsDir() error
+}
+type CrtListStorage interface {
+	// CertListPath returns the FilePath for the crt-file file.
+	CertListPath(virtualListenerName string) futils.FilePath
+	// DeleteCrtListFromDisk deletes a crt-list from disk
+	DeleteCrtListFromDisk(crtListData certificate.CrtListData) error
+	// NewCrtListData returns the new CrtListData
+	NewCrtListData(virtualListenerName string, secretKeys map[client.ObjectKey]struct{}) certificate.CrtListData
+	// WriteCrtListOnDisk writes a new crt-list on disk
+	WriteCrtListOnDisk(crtList certificate.CrtListData) error
+}
 
 type CertificateStorage interface {
 	CertStorage
@@ -39,7 +103,6 @@ type CertificateStorage interface {
 
 type MapsStorage interface {
 	DeleteMapsDirectoryForFrontend(frontendName string) error
-	DeleteMapsDirectory() error
 	RemoveOrphanMapsDirectories(referencedFrontends []string) error
 	GetPathExactMapFile(frontendName string) *maps.MapFileState
 	GetPathPrefixMapFile(frontendName string) *maps.MapFileState
@@ -51,4 +114,34 @@ type MapsStorage interface {
 	GetListenerRouteWildcardMatchMapFile(frontendName string) *maps.MapFileState
 	GetMaps() map[string]map[string]*maps.MapFileState
 	ProcessMapFiles()
+}
+
+// NewMapsStorage creates a new instance of MapsStorage with the given logger and maps base directory.
+// It returns a pointer to the new instance.
+// The logger is used to log messages related to the MapsStorage instance.
+// The maps base directory is the directory where the maps storage will store the maps files.
+func NewMapsStorage(logger *slog.Logger, mapsBaseDir string, structureType StructureType) MapsStorage {
+	switch structureType {
+	case StructureTypeMapsDefault:
+		return NewDefaultMapsStorage(logger, mapsBaseDir)
+	case StructureTypeMapsFlat:
+		return NewFlatMapsStorage(logger, mapsBaseDir)
+	default:
+		panic("invalid structure type")
+	}
+}
+
+// create a new instance of CertificateStorage according to structureType.
+// it returns an error if the creation of the storage failed or if the structureType is not supported (ie unknown).
+func NewCertificateStorage(baseLogger *slog.Logger, structureType StructureType, linkID, certsBaseDir, certFileBaseDir string) (CertificateStorage, error) {
+	logger := baseLogger.With(logging.LogAttrCategory(logging.LogCategoryCertsStorage))
+
+	switch structureType {
+	case StructureTypeCertDefault:
+		return NewDefaultCertificateStorage(certsBaseDir, certFileBaseDir, logger, linkID)
+	case StructureTypeCertFlat:
+		return NewFlatCertificateStorage(certsBaseDir, certFileBaseDir, logger, linkID)
+	default:
+		return nil, fmt.Errorf("unknown structure type: %s", structureType)
+	}
 }

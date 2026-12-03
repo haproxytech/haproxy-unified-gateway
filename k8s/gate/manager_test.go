@@ -17,6 +17,8 @@ import (
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
+	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/rest"
 )
 
 func TestGetMetricsOptions_Disabled(t *testing.T) {
@@ -105,4 +107,58 @@ func TestGetMetricsOptions_SecureWithoutAuth(t *testing.T) {
 	if opts.FilterProvider != nil {
 		t.Error("expected nil FilterProvider when no auth mode set")
 	}
+}
+
+func TestResolveClusterConfig_both_RestConfig_and_Kubeconfig_defined_should_return_error(t *testing.T) {
+	restCfg := &rest.Config{Host: "https://localhost:6443"}
+	cfg := config.Configuration{
+		Kubeconfig: "some-kubeconfig-data",
+		RestConfig: restCfg,
+	}
+
+	result, err := resolveClusterConfig(cfg)
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Contains(t, err.Error(), "cannot set both RestConfig and Kubeconfig")
+}
+
+func TestResolveClusterConfig_RestConfig_returned(t *testing.T) {
+	expected := &rest.Config{Host: "https://localhost:6443"}
+	cfg := config.Configuration{
+		RestConfig: expected,
+	}
+
+	result, err := resolveClusterConfig(cfg)
+	require.NoError(t, err)
+	require.Equal(t, expected, result)
+}
+
+func TestResolveClusterConfig_Kubeconfig_returned(t *testing.T) {
+	cfg := config.Configuration{
+		RestConfig: nil,
+		Kubeconfig: `apiVersion: v1
+clusters:
+- cluster:
+    certificate-authority-data: dGVzdAo=
+    server: https://test-rest-cinfig.localhost:7443
+  name: kind-dev-controller
+contexts:
+- context:
+    cluster: kind-dev-controller
+    namespace: example
+    user: kind-dev-controller
+  name: kind-dev-controller
+current-context: kind-dev-controller
+kind: Config
+preferences: {}
+users:
+- name: kind-dev-controller
+  user:
+    client-certificate-data: test
+    client-key-data: test`,
+	}
+
+	result, err := resolveClusterConfig(cfg)
+	require.NoError(t, err)
+	require.Equal(t, result.Host, "https://test-rest-cinfig.localhost:7443")
 }

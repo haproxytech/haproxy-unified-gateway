@@ -41,8 +41,6 @@ func (f *fakeMapsStorage) DeleteMapsDirectoryForFrontend(frontendName string) er
 	return nil
 }
 
-func (*fakeMapsStorage) DeleteMapsDirectory() error { return nil }
-
 func (*fakeMapsStorage) RemoveOrphanMapsDirectories([]string) error { return nil }
 
 func (*fakeMapsStorage) GetPathExactMapFile(string) *maps.MapFileState { return nil }

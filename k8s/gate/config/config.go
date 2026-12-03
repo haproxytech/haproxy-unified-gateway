@@ -14,8 +14,11 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
@@ -23,24 +26,12 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
-
 	"github.com/lmittmann/tint"
 	"k8s.io/apimachinery/pkg/types"
+	apimachineryvalidation "k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/client-go/rest"
 )
-
-// func getConfig() (*rest.Config, error) {
-// 	kubeconfig := os.Getenv("PROBER_KUBECONFIG")
-// 	if len(kubeconfig) > 0 {
-// 		return clientcmd.BuildConfigFromFlags("", kubeconfig)
-// 	}
-
-// 	kubeconfig = os.Getenv("KUBECONFIG")
-// 	if len(kubeconfig) > 0 {
-// 		return clientcmd.BuildConfigFromFlags("", kubeconfig)
-// 	}
-
-// 	return config.GetConfig()
-// }
 
 type GateConfigOptions []func(c *Configuration) error
 
@@ -62,12 +53,27 @@ type Configuration struct {
 	// Default will be json
 	LogHandlerType logging.LogHandlerType
 	Kubeconfig     string
+
+	// RestConfig is an optional pre-built *rest.Config.
+	// NOTE: setting both RestConfig and Kubeconfig will cause resolveClusterConfig to return an error.
+	RestConfig *rest.Config
+
 	// ControllerName is the name of this controller.
+	// Controller will manage gateway with the same whose class has the same gatewayclasses.spec.controllerName
 	ControllerName string
+
 	// HugServiceLabelKey is the label key used to identify the HUG Kubernetes service.
 	HugServiceLabelKey string
+
 	// HugServiceLabelVal is the label value used to identify the HUG Kubernetes service.
 	HugServiceLabelVal string
+
+	// InstanceID is the ID of this instance of the operator.
+	// Note: when registering controllers, the controller names must be built WithInstanceID. In case several instance of
+	// HUG lib are instanced, in the same project, the controller names must be unique because it's used for metric labels.
+	// Therefore it must be steady to avoid creating a new time series.
+	InstanceID string
+
 	// LeaderElectionConfig contains the configuration for leader election.
 	LeaderElectionConfig LeaderElectionConfig
 	// Namespaces is a list of namespaces to watch.
@@ -96,6 +102,16 @@ type Configuration struct {
 	InitialStructuredHaproxyConfOK bool
 }
 
+// WithInstanceID prepend the provided name to the InstanceID if it exists; otherwise, it returns the name as-is.
+// Note: this function must be used when registering controllers. In case several instance of HUG lib are instanced,
+// in the same project, the controller name must be unique because it's used for metrics.
+func (o *Configuration) WithInstanceID(name string) string {
+	if o.InstanceID != "" {
+		return o.InstanceID + "_" + name
+	}
+	return name
+}
+
 // ControllerPodConfig contains information about this Pod.
 type ControllerPodConfig struct {
 	// PodIP is the IP address of this Pod.
@@ -104,6 +120,35 @@ type ControllerPodConfig struct {
 	Namespace string
 	// Name is the name of the Pod.
 	Name string
+}
+
+// Validate that ControllerPodConfig fields are syntaxaly correct and returns an error if any field is incorrect.
+// ControllerPodConfig.Namespace must be a valid DNS subdomain.
+// ControllerPodConfig.Name must be a valid DNS subdomain.
+// ControllerPodConfig.PodIP must be a valid IP address.
+func (cpg *ControllerPodConfig) Validate() error {
+	if cpg.Namespace == "" {
+		return errors.New("namespace cannot be empty")
+	}
+	if errs := apimachineryvalidation.IsDNS1123Subdomain(cpg.Namespace); len(errs) != 0 {
+		return fmt.Errorf("namespace %q is not a valid DNS subdomain: %s", cpg.Namespace, strings.Join(errs, ", "))
+	}
+
+	if cpg.Name == "" {
+		return errors.New("name cannot be empty")
+	}
+	if errs := apimachineryvalidation.IsDNS1123Subdomain(cpg.Name); len(errs) != 0 {
+		return fmt.Errorf("name %q is not a valid DNS subdomain: %s", cpg.Name, strings.Join(errs, ", "))
+	}
+
+	if cpg.PodIP == "" {
+		return errors.New("podIP cannot be empty")
+	}
+	if errs := apimachineryvalidation.IsValidIP(field.NewPath("PodIP"), cpg.PodIP); len(errs) != 0 {
+		return errs.ToAggregate()
+	}
+
+	return nil
 }
 
 // MetricsAuthMode defines the authentication mode for the metrics endpoint.
@@ -139,36 +184,36 @@ type LeaderElectionConfig struct {
 	Enabled bool
 }
 
-func NewBaseLogger(handlerType logging.LogHandlerType, defaultLevel slog.Level, categoryLevels map[v3.Category]slog.Level) (*slog.Logger, *logging.CategoryFilterHandler) {
-	var baseHandler slog.Handler
+// CreateBaseHandler creates a base slog.Handler (JSON or tint) from a LogHandlerType.
+func CreateBaseHandler(handlerType logging.LogHandlerType, defaultLevel slog.Level) slog.Handler {
 	switch handlerType {
 	case logging.LogHandlerTypeJSON:
-		baseHandler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		return slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 			Level: defaultLevel,
-			// AddSource: true,
 		})
 	case logging.LogHandlerTypeText:
-		baseHandler = tint.NewTextHandler(os.Stdout, &tint.Options{
-			Level:   slog.LevelDebug,
-			NoColor: os.Getenv("NO_COLOR") != "",
-			// TimeFormat: time.Kitchen,
-			ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-				if a.Key == logging.LogCategoryKey || a.Key == "GVK" {
-					return tint.Attr(6, a)
-				}
-				return a
-			},
-		})
+		return tint.NewTextHandler(os.Stdout, &tint.Options{Level: slog.LevelDebug, NoColor: os.Getenv("NO_COLOR") != "", ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == logging.LogCategoryKey || a.Key == "GVK" {
+				return tint.Attr(6, a)
+			}
+			return a
+		}})
 	}
+	return nil
+}
 
-	handlerParams := logging.CategoryFilterHandlerParams{
+// WrapAsCategoryFilterHandler wraps a base slog.Handler in a CategoryFilterHandler and returns both.
+func WrapAsCategoryFilterHandler(baseHandler slog.Handler, defaultLevel slog.Level, categoryLevels map[v3.Category]slog.Level) (*slog.Logger, *logging.CategoryFilterHandler) {
+	handler := logging.NewCategoryFilterHandler(logging.CategoryFilterHandlerParams{
 		Base:                  baseHandler,
 		DefaultLevel:          defaultLevel,
 		DefaultCategoryLevels: categoryLevels,
 		CategoryKey:           logging.LogCategoryKey,
-	}
-	handler := logging.NewCategoryFilterHandler(handlerParams)
-	slogLogger := slog.New(handler)
+	})
+	return slog.New(handler), handler
+}
 
-	return slogLogger, handler
+func NewBaseLogger(handlerType logging.LogHandlerType, defaultLevel slog.Level, categoryLevels map[v3.Category]slog.Level) (*slog.Logger, *logging.CategoryFilterHandler) {
+	baseHandler := CreateBaseHandler(handlerType, defaultLevel)
+	return WrapAsCategoryFilterHandler(baseHandler, defaultLevel, categoryLevels)
 }

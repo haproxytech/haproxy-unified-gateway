@@ -128,7 +128,7 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 		"Starting processing HaproxyConfDiffs",
 		slog.String("HaproxyConfDiffs", fmt.Sprintf("%+v", haproxyCfgDiffs.Stats())))
 
-	if haproxyCfgDiffs.IsEmpty() && !haproxyCfgDiffs.ReloadNeed {
+	if haproxyCfgDiffs.IsConfigEmpty() && !haproxyCfgDiffs.ReloadNeed {
 		// Should not happen, already checked before
 		return nil
 	}

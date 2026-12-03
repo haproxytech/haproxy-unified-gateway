@@ -16,6 +16,7 @@ package haproxy
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"strings"
 
 	"github.com/haproxytech/client-native/v6/models"
@@ -27,6 +28,17 @@ import (
 )
 
 func (b *HaproxyConfMgrImpl) processCertificates() error {
+	crtListUpdates := b.controllerStore.CrtListUpdates
+
+	b.configuration.diffs.Created.CrtLists = maps.Clone(crtListUpdates.Created)
+	b.configuration.diffs.Updated.CrtLists = maps.Clone(crtListUpdates.Updated)
+	b.configuration.diffs.Deleted.CrtLists = maps.Clone(crtListUpdates.Deleted)
+
+	crtUpdates := b.controllerStore.CertUpdates
+	b.configuration.diffs.Created.Certs = maps.Clone(crtUpdates.Created)
+	b.configuration.diffs.Updated.Certs = maps.Clone(crtUpdates.Updated)
+	b.configuration.diffs.Deleted.Certs = maps.Clone(crtUpdates.Deleted)
+
 	if !b.params.RuntimeUpdateHaproxy {
 		return nil
 	}

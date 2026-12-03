@@ -15,12 +15,14 @@ package opt
 
 import (
 	"log/slog"
+	"os"
 	"testing"
 
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
 	controller "github.com/haproxytech/haproxy-unified-gateway/k8s/gate"
 	gateconfig "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLogging(t *testing.T) {
@@ -42,4 +44,17 @@ func TestLoggingEmpty(t *testing.T) {
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
+}
+
+func TestLoggingConflictWithLogger(t *testing.T) {
+	cfg := &gateconfig.Configuration{}
+	logger := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})
+	err := Logger(logger)(cfg)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Logger)
+	require.NotNil(t, cfg.LogHandler)
+
+	err = Logging(logging.LogHandlerTypeJSON, slog.LevelInfo, nil)(cfg)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "opt.Logging cannot be used with opt.Logger — only one logger option may be set")
 }

@@ -29,7 +29,7 @@ func newTestMapsStorage(t *testing.T, mapsBaseDir string) MapsStorage {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{}))
 
-	return NewMapsStorage(logger, mapsBaseDir)
+	return NewMapsStorage(logger, mapsBaseDir, StructureTypeMapsDefault)
 }
 
 func writeMapFile(t *testing.T, dir, name string) {

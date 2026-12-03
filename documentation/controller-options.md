@@ -23,8 +23,10 @@ Available options:
 | AcceptProxy |  |
 | BackendNameTemplate | `template`(string) |
 | CacheReSyncPeriod | `syncPeriod`(time.Duration) |
+| CertStorageType | `structureType`(storage.StructureType) |
 | ControllerConfCRD | `controllerConf`(types.NamespacedName) |
 | ControllerName | `controllerName`(string) |
+| ControllerPodConfig | `podConfig`(config.ControllerPodConfig) |
 | DefaultsSectionName | `name`(string) |
 | DisableIPv4 |  |
 | DisableIPv6 |  |
@@ -36,17 +38,21 @@ Available options:
 | IPV4BindAddr | `addr`(string) |
 | IPV6BindAddr | `addr`(string) |
 | InitialStructured | `structuredCfg`(structured.Structured) |
+| InstanceID | `instanceID`(string) |
 | KubeConfig | `kubeconfig`(string) |
 | LeaderElectionConfig | `leaderElectionEnabled`(bool) |
 | LinkID | `template`(string) |
+| Logger | `handler`(slog.Handler) |
 | Logging | `handlerType`(logging.LogHandlerType), `defaultLevel`(slog.Level), `logSettings`(*ast.MapType) |
+| MapStorageType | `structureType`(storage.StructureType) |
 | MetricsConfig | `metricsConfig`(config.MetricsConfig) |
 | Namespaces | `namespaces`(*ast.ArrayType) |
+| RestConfig |  |
 | RuntimeUpdate | `timeout`(time.Duration) |
 | ServerNameTemplate | `template`(string) |
 | StartupSyncPeriod | `syncPeriod`(time.Duration) |
-| StoreCertificateOnDisk | `structureType`(storage.StructureType) |
-| StoreMapsOnDisk | `structureType`(storage.StructureType) |
+| StoreCertificateOnDisk | `storeOnDisk`(bool) |
+| StoreMapsOnDisk | `storeOnDisk`(bool) |
 | SyncPeriod | `syncPeriod`(time.Duration) |
 
 ### AcceptProxy
@@ -94,6 +100,21 @@ import (
 controller, err := controller.New(opt.CacheReSyncPeriod(syncPeriod))
 ```
 
+### CertStorageType
+
+CertStorageType configures the storage layout used for HAProxy certificates
+and crt-list files. See storage.StructureType for the supported values.
+
+Example:
+```go
+import (
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
+)
+
+controller, err := controller.New(opt.CertStorageType(structureType))
+```
+
 ### ControllerConfCRD
 
 
@@ -118,6 +139,20 @@ import (
 )
 
 controller, err := controller.New(opt.ControllerName(controllerName))
+```
+
+### ControllerPodConfig
+
+ControllerPodConfig sets the ControllerPodConfig in the configuration.
+
+Example:
+```go
+import (
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
+)
+
+controller, err := controller.New(opt.ControllerPodConfig(podConfig))
 ```
 
 ### DefaultsSectionName
@@ -263,6 +298,22 @@ import (
 controller, err := controller.New(opt.InitialStructured(structuredCfg))
 ```
 
+### InstanceID
+
+InstanceID sets the instance ID in the configuration after validating its format and returns an error if invalid.
+If instanceID is defined, it will be used to build the controller names. Controller names are used in metric label. So
+instanceID must be steady to avoid creating a new time series.
+
+Example:
+```go
+import (
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
+)
+
+controller, err := controller.New(opt.InstanceID(instanceID))
+```
+
 ### KubeConfig
 
 
@@ -302,6 +353,21 @@ import (
 controller, err := controller.New(opt.LinkID(template))
 ```
 
+### Logger
+
+Logger sets a custom slog.Handler in the configuration, wrapping it in a CategoryFilterHandler
+to enable per-category log level filtering. Returns an error if the handler is nil.
+
+Example:
+```go
+import (
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
+)
+
+controller, err := controller.New(opt.Logger(handler))
+```
+
 ### Logging
 
 
@@ -313,6 +379,21 @@ import (
 )
 
 controller, err := controller.New(opt.Logging(handlerType, defaultLevel, logSettings))
+```
+
+### MapStorageType
+
+MapStorageType configures the storage layout used for HAProxy map files.
+See storage.StructureType for the supported values.
+
+Example:
+```go
+import (
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
+)
+
+controller, err := controller.New(opt.MapStorageType(structureType))
 ```
 
 ### MetricsConfig
@@ -340,6 +421,21 @@ import (
 )
 
 controller, err := controller.New(opt.Namespaces(namespaces))
+```
+
+### RestConfig
+
+RestConfig returns a functional option that sets the raw *rest.Config
+on the Configuration.
+
+Example:
+```go
+import (
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
+)
+
+controller, err := controller.New(opt.RestConfig())
 ```
 
 ### RuntimeUpdate
@@ -386,6 +482,8 @@ controller, err := controller.New(opt.StartupSyncPeriod(syncPeriod))
 
 ### StoreCertificateOnDisk
 
+StoreCertificateOnDisk configures whether HAProxy certificates and certList are written to disk.
+To choose the cert / certList layout storage, use CertStorageType.
 
 Example:
 ```go
@@ -394,11 +492,13 @@ import (
   github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
 )
 
-controller, err := controller.New(opt.StoreCertificateOnDisk(structureType))
+controller, err := controller.New(opt.StoreCertificateOnDisk(storeOnDisk))
 ```
 
 ### StoreMapsOnDisk
 
+StoreMapsOnDisk configures whether HAProxy map files are written to disk.
+To choose the map layout storage, use MapStorageType.
 
 Example:
 ```go
@@ -407,7 +507,7 @@ import (
   github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
 )
 
-controller, err := controller.New(opt.StoreMapsOnDisk(structureType))
+controller, err := controller.New(opt.StoreMapsOnDisk(storeOnDisk))
 ```
 
 ### SyncPeriod
