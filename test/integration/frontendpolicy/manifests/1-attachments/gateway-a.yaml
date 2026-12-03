@@ -1,0 +1,14 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-a
+spec:
+  gatewayClassName: haproxy
+  allowedListeners:
+    namespaces:
+      from: All
+  listeners:
+    - name: http
+      hostname: a.frontend-policy.example
+      port: 31081
+      protocol: HTTP
