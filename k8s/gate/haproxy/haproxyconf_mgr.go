@@ -33,7 +33,14 @@ import (
 type HaproxyConfMgr interface {
 	// ComputeDiffs computes the HAProxy configuration diffs.
 	ComputeDiffs(ctx context.Context) error
-	GetDiffs() diffs.HaproxyConfDiffs
+	// GetDiffs returns the configuration diff set the apply must carry, and the names of
+	// the policy-configured VirtualListeners whose outcome this submission decides, so
+	// the result reaches the policies that asked for them. Those are the ones whose
+	// frontend the submission carries, and all of them when only the reload is retried,
+	// because the reload re-checks the whole configuration. The names are derived on
+	// every call: they are part of no stored state, so nothing has to reset them and
+	// they cannot outlive the submission that computed them.
+	GetDiffs() (diffs.HaproxyConfDiffs, []string)
 	// RecordDiffApplicationOutcome decides what the next cycle does with the
 	// diffs, from the result of applying them: replay them, retry only the reload,
 	// or forget them because they went through.
@@ -296,15 +303,32 @@ func (b *HaproxyConfMgrImpl) resumeSuspendedReplay() {
 	b.suspendedReplayResumesAt = time.Time{}
 }
 
-func (b *HaproxyConfMgrImpl) GetDiffs() diffs.HaproxyConfDiffs {
+func (b *HaproxyConfMgrImpl) GetDiffs() (diffs.HaproxyConfDiffs, []string) {
 	if b.replaySuspendedBecauseTheSameInputKeepsFailing {
 		// The replay is suspended: reporting nothing keeps the apply (and its
 		// HAProxy configuration check) from running again until the input
 		// changes. The diffs stay pending in the configuration.
-		return diffs.HaproxyConfDiffs{}
+		return diffs.HaproxyConfDiffs{}, nil
 	}
 
-	return b.configuration.diffs
+	configurationToApply := b.configuration.diffs
+	var virtualListenerNamesWithFrontendPolicyInThisSubmission []string
+	if b.controllerStore != nil && b.controllerStore.GateTree != nil {
+		for virtualListenerName, virtualListener := range b.controllerStore.GateTree.VirtualListeners {
+			if virtualListener.FrontendPolicyAttachment == nil {
+				continue
+			}
+			frontendName := b.getFrontendName(virtualListenerName)
+			_, created := configurationToApply.Created.Frontends[frontendName]
+			_, updated := configurationToApply.Updated.Frontends[frontendName]
+			if created || updated || b.committedConfigurationAwaitingReload {
+				virtualListenerNamesWithFrontendPolicyInThisSubmission = append(
+					virtualListenerNamesWithFrontendPolicyInThisSubmission, virtualListenerName,
+				)
+			}
+		}
+	}
+	return configurationToApply, virtualListenerNamesWithFrontendPolicyInThisSubmission
 }
 
 // HasConfigurationToRetry reports whether a previous cycle left a configuration

@@ -29,8 +29,9 @@ import (
 )
 
 type VirtualListener struct {
-	ProtocolCategory protocols.ProtocolCategory
-	Name             string
+	FrontendPolicyAttachment *FrontendPolicyAttachment
+	ProtocolCategory         protocols.ProtocolCategory
+	Name                     string
 	// Status
 	Status    store.Status
 	Listeners []*Listener
@@ -124,6 +125,10 @@ func (vl *VirtualListener) Equal(other *VirtualListener) bool {
 		return false
 	}
 
+	if !frontendPolicyConfigurationsEqual(vl.FrontendPolicyAttachment, other.FrontendPolicyAttachment) {
+		return false
+	}
+
 	// Compare number of listeners
 	if len(vl.Listeners) != len(other.Listeners) {
 		return false
@@ -151,6 +156,22 @@ func (vl *VirtualListener) Equal(other *VirtualListener) bool {
 }
 
 // SetAsUpserted marks the VirtualListener as upserted.
+func frontendPolicyConfigurationsEqual(first, second *FrontendPolicyAttachment) bool {
+	if first == nil || second == nil {
+		return first == second
+	}
+	// The occurrence and its revision are part of the identity, not only the spec:
+	// the frontend metadata carries the CR's generation, so a deletion followed by a
+	// recreation under the same name with the same spec still changes what is
+	// written, and an outcome recorded for the first occurrence says nothing about
+	// the second.
+	return first.FrontendCR.UID == second.FrontendCR.UID &&
+		first.FrontendCR.Generation == second.FrontendCR.Generation &&
+		first.FrontendCR.Namespace == second.FrontendCR.Namespace &&
+		first.FrontendCR.Name == second.FrontendCR.Name &&
+		cmp.Equal(first.FrontendCR.Spec, second.FrontendCR.Spec)
+}
+
 func (vl *VirtualListener) SetAsUpserted(logger *slog.Logger) {
 	logMessage := fmt.Sprintf("%T %s", *vl, store.StatusUpserted)
 	logger.LogAttrs(context.Background(), slog.LevelDebug, logMessage,

@@ -104,6 +104,9 @@ func (b *VirtualListenerBuilderImpl) ComputeTreeUpdates() {
 		})
 	}
 
+	// Resolve the instance-selected policy before comparing the listener snapshots:
+	// a Frontend CR update alone must reprogram its consumers.
+	b.resolveFrontendPolicyForVirtualListeners()
 	// Update TreeStatus by comparing with PreviousVirtualListeners
 	b.updateVirtualListenerTreeStatus()
 }

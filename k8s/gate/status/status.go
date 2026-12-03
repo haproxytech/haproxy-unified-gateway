@@ -20,6 +20,8 @@ import (
 	"log/slog"
 	"net"
 
+	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
+
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	objtypes "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/object-types"
@@ -49,14 +51,16 @@ type StatusUpdater interface {
 	Start(ctx context.Context)
 	// PrepareStatusUpdate must be called synchronously in the batch loop while
 	// the tree is still valid. It snapshots all relevant state from the tree
-	// nodes into self-contained write operations and returns them.
+	// nodes into self-contained write operations and returns them, including the
+	// FrontendPolicy reports the cycle's policy resolution concluded.
 	PrepareStatusUpdate(ctx context.Context,
 		gatewayClasses map[types.NamespacedName]*tree.GatewayClass,
 		gateways map[types.NamespacedName]*tree.Gateway,
 		httpRoutes map[types.NamespacedName]*tree.HTTPRoute,
 		tlsRoutes map[types.NamespacedName]*tree.TLSRoute,
 		tcpRoutes map[types.NamespacedName]*tree.TCPRoute,
-		listenerSets map[types.NamespacedName]*tree.ListenerSet) PreparedStatusUpdates
+		listenerSets map[types.NamespacedName]*tree.ListenerSet,
+		frontendPolicies map[types.NamespacedName]*v3.FrontendPolicy) PreparedStatusUpdates
 	// UpdateStatus dispatches a previously prepared batch of writes to the
 	// background goroutine. Any stale pending batch is replaced by the new one.
 	UpdateStatus(ctx context.Context, updates PreparedStatusUpdates)
@@ -75,6 +79,7 @@ type StatusUpdater interface {
 	// clears it for ineligible ones. It is a no-op when Ingress status updates
 	// are disabled.
 	PrepareIngressStatusUpdate(ctx context.Context, ingresses []IngressStatus) PreparedStatusUpdates
+	PrepareFrontendPolicyStatusUpdate(frontendPolicies map[types.NamespacedName]*v3.FrontendPolicy) PreparedStatusUpdates
 }
 
 type StatusUpdaterConf struct {
@@ -152,6 +157,13 @@ func (s *StatusUpdaterImpl) Start(ctx context.Context) {
 // tree is still valid. It snapshots all relevant state from the tree nodes into
 // self-contained write operations and returns them as a PreparedStatusUpdates
 // batch ready to be dispatched via UpdateStatus.
+//
+// frontendPolicies carries what the cycle's policy resolution
+// concluded, which is not a tree node: a FrontendPolicy reports per rule, and the
+// map also holds the policies whose acceptance must be cleared. It is prepared
+// here so the cycle has one entry point for every status it publishes; the
+// post-apply feedback calls PrepareFrontendPolicyStatusUpdate on its own, for the
+// Programmed result only.
 func (s *StatusUpdaterImpl) PrepareStatusUpdate(ctx context.Context,
 	gatewayClasses map[types.NamespacedName]*tree.GatewayClass,
 	gateways map[types.NamespacedName]*tree.Gateway,
@@ -159,6 +171,7 @@ func (s *StatusUpdaterImpl) PrepareStatusUpdate(ctx context.Context,
 	tlsRoutes map[types.NamespacedName]*tree.TLSRoute,
 	tcpRoutes map[types.NamespacedName]*tree.TCPRoute,
 	listenerSets map[types.NamespacedName]*tree.ListenerSet,
+	frontendPolicies map[types.NamespacedName]*v3.FrontendPolicy,
 ) PreparedStatusUpdates {
 	var writes PreparedStatusUpdates
 	writes = append(writes, s.prepareGatewayClassUpdates(gatewayClasses)...)
@@ -167,6 +180,7 @@ func (s *StatusUpdaterImpl) PrepareStatusUpdate(ctx context.Context,
 	writes = append(writes, s.prepareHTTPRouteUpdates(httpRoutes)...)
 	writes = append(writes, s.prepareTLSRouteUpdates(tlsRoutes)...)
 	writes = append(writes, s.prepareTCPRouteUpdates(tcpRoutes)...)
+	writes = append(writes, s.PrepareFrontendPolicyStatusUpdate(frontendPolicies)...)
 	return writes
 }
 
@@ -582,6 +596,11 @@ type StatusUpdateParams[T client.Object] struct {
 	Logger        *slog.Logger
 	extractGVK    utilsk8s.ExtractGVK
 	NsName        types.NamespacedName
+	// OptimisticLock makes the patch refuse to overwrite an object written since it
+	// was read. It is for the statuses several controllers write into, where a merge
+	// built from a stale read would drop the other writer's entries: a JSON merge
+	// patch replaces a list, so nothing else catches that.
+	OptimisticLock bool
 }
 
 func TryUpdateStatusFunc[T client.Object](param StatusUpdateParams[T]) func(ctx context.Context) (bool, error) {
@@ -673,6 +692,11 @@ func TryPatchStatusFunc[T client.Object](param StatusUpdateParams[T]) func(ctx c
 		}
 		client.MergeFrom(clusterObj)
 		patch := client.MergeFrom(originalObj)
+		if param.OptimisticLock {
+			// The retry that follows a conflict reads the object again and rebuilds
+			// the merge from it, which is what makes the precondition useful.
+			patch = client.MergeFromWithOptions(originalObj, client.MergeFromWithOptimisticLock{})
+		}
 		if data, err := patch.Data(clusterObj); err == nil {
 			param.Logger.LogAttrs(
 				context.Background(), slog.LevelDebug,

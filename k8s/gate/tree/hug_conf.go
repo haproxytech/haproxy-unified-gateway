@@ -77,6 +77,7 @@ func (b *HugConfBuilderImpl) onDeleted(hugConfUpdate store.Update[*v3.HugConf]) 
 	b.onDeletedSubsystemGlobal(hugConfUpdate)
 	b.onDeletedSubsystemDefaults(hugConfUpdate)
 	b.onDeletedSubsystemBackendCR()
+	b.selectFrontendPolicyReferencedByHugConf(nil)
 }
 
 // -------------------------------
@@ -89,6 +90,18 @@ func (b *HugConfBuilderImpl) onUpserted(hugConfUpdate store.Update[*v3.HugConf])
 	b.onUpsertedSubsystemGlobal(hugConfUpdate)
 	b.onUpsertedSubsystemDefaults(hugConfUpdate)
 	b.onUpsertedSubsystemBackendCR(hugConfUpdate)
+	b.selectFrontendPolicyReferencedByHugConf(hugConfUpdate.NewObject.Spec.FrontendPolicyRef)
+}
+
+func (b *HugConfBuilderImpl) selectFrontendPolicyReferencedByHugConf(reference *v3.FrontendPolicyReference) {
+	b.FrontendPolicyKey = nil
+	if reference != nil {
+		policyKey := types.NamespacedName{Namespace: b.hugConfNsName.Namespace, Name: string(reference.Name)}
+		if reference.Namespace != nil {
+			policyKey.Namespace = string(*reference.Namespace)
+		}
+		b.FrontendPolicyKey = &policyKey
+	}
 }
 
 func (*HugConfBuilderImpl) BuildStatus() {
