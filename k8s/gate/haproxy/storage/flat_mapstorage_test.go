@@ -12,7 +12,7 @@ import (
 
 func TestDeleteMapsDirectoryForFrontend(t *testing.T) {
 	logger := slog.Default()
-	flatStorage := NewFlatMapsStorage(logger, t.TempDir()).(*FlatMapsStorage) //revive:disable:unchecked-type-assertion
+	flatStorage := NewMapsStorage(logger, t.TempDir(), StructureTypeMapsFlat)
 
 	ft1MapsStateFile := createMapsForFrontend(flatStorage, "frontend-1")
 	ft2MapsStateFile := createMapsForFrontend(flatStorage, "frontend-2")
@@ -47,7 +47,7 @@ func TestDeleteMapsDirectoryForFrontend(t *testing.T) {
 
 func TestFlatDeleteMapsDirectoryForFrontendWithoutTrackedState(t *testing.T) {
 	baseDir := t.TempDir()
-	flatStorage := NewFlatMapsStorage(slog.Default(), baseDir).(*FlatMapsStorage) //revive:disable:unchecked-type-assertion
+	flatStorage := NewMapsStorage(slog.Default(), baseDir, StructureTypeMapsFlat)
 
 	// Files written by a previous process: on disk, but unknown to this storage
 	// instance, as for a frontend of the configuration loaded at startup.
@@ -59,87 +59,9 @@ func TestFlatDeleteMapsDirectoryForFrontendWithoutTrackedState(t *testing.T) {
 	require.NoFileExists(t, staleFilePath)
 }
 
-func TestGetMapFile(t *testing.T) {
-	logger := slog.Default()
-	baseDir := "/tmp/maps"
-	mapState1 := maps.NewMapFileState(baseDir, "frontend1_map1.map", logger)
-	mapState2 := maps.NewMapFileState(baseDir, "frontend1_map2.map", logger)
-	mapState3 := maps.NewMapFileState(baseDir, "frontend2_map1.map", logger)
-	storage := FlatMapsStorage{
-		logger:      logger,
-		MapsBaseDir: baseDir,
-		mapFiles: map[string]map[string]*maps.MapFileState{
-			"frontend1": {
-				"frontend1_map1.map": mapState1,
-				"frontend1_map2.map": mapState2,
-			},
-			"frontend2": {
-				"frontend2_map1.map": mapState3,
-			},
-		},
-	}
-	originalMap := map[string]map[string]*maps.MapFileState{
-		"frontend1": {
-			"frontend1_map1.map": mapState1,
-			"frontend1_map2.map": mapState2,
-		},
-		"frontend2": {
-			"frontend2_map1.map": mapState3,
-		},
-	}
-
-	tests := []struct {
-		name          string
-		frontendName  string
-		mapName       string
-		expectedState *maps.MapFileState
-	}{
-		{
-			name:          "Existing map file for frontend1 and map1",
-			frontendName:  "frontend1",
-			mapName:       "map1",
-			expectedState: storage.mapFiles["frontend1"]["frontend1_map1.map"],
-		},
-		{
-			name:          "Non-existent map file for frontend1 and map3",
-			frontendName:  "frontend1",
-			mapName:       "map3",
-			expectedState: nil,
-		},
-		{
-			name:          "Non-existent frontend",
-			frontendName:  "nonexistent",
-			mapName:       "map1",
-			expectedState: nil,
-		},
-		{
-			name:          "Non-existent map file for frontend2 and map2",
-			frontendName:  "frontend2",
-			mapName:       "map2",
-			expectedState: nil,
-		},
-		{
-			name:          "Existing map file for frontend2 and map1",
-			frontendName:  "frontend2",
-			mapName:       "map1",
-			expectedState: storage.mapFiles["frontend2"]["frontend2_map1.map"],
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := storage.getMapFile(tt.frontendName, tt.mapName)
-			require.Equal(t, tt.expectedState, result)
-
-			// check that storage.mapFiles has not been modified
-			require.Equal(t, storage.mapFiles, originalMap)
-		})
-	}
-}
-
 func TestFlatRemoveOrphanMapsDirectories(t *testing.T) {
 	logger := slog.Default()
-	flatStorage := NewFlatMapsStorage(logger, t.TempDir()).(*FlatMapsStorage) //revive:disable:unchecked-type-assertion
+	flatStorage := NewMapsStorage(logger, t.TempDir(), StructureTypeMapsFlat)
 
 	referencedStates := createMapsForFrontend(flatStorage, "frontend-1")
 	orphanStates := createMapsForFrontend(flatStorage, "orphan-1")
@@ -165,14 +87,14 @@ func TestFlatRemoveOrphanMapsDirectories(t *testing.T) {
 }
 
 func TestFlatRemoveOrphanMapsDirectoriesWithoutMapsBaseDir(t *testing.T) {
-	flatStorage := NewFlatMapsStorage(slog.Default(), filepath.Join(t.TempDir(), "absent"))
+	flatStorage := NewMapsStorage(slog.Default(), filepath.Join(t.TempDir(), "absent"), StructureTypeMapsFlat)
 
 	require.NoError(t, flatStorage.RemoveOrphanMapsDirectories([]string{"frontend-1"}))
 }
 
 func TestFlatRemoveOrphanMapsDirectoriesKeepsForeignFiles(t *testing.T) {
 	baseDir := t.TempDir()
-	flatStorage := NewFlatMapsStorage(slog.Default(), baseDir).(*FlatMapsStorage) //revive:disable:unchecked-type-assertion
+	flatStorage := NewMapsStorage(slog.Default(), baseDir, StructureTypeMapsFlat)
 
 	orphanState := flatStorage.GetPathExactMapFile("orphan-1")
 	require.NoError(t, orphanState.WriteOnDiskIfChanged())
@@ -238,17 +160,17 @@ func TestFrontendNameFromMapFileName(t *testing.T) {
 	}
 }
 
-func createMapsForFrontend(flatStorage *FlatMapsStorage, frontendName string) []*maps.MapFileState {
+func createMapsForFrontend(storage MapsStorage, frontendName string) []*maps.MapFileState {
 	res := []*maps.MapFileState{}
-	res = append(res, flatStorage.GetListenerExactMatchMapFile(frontendName))
-	res = append(res, flatStorage.GetListenerWildcardMatchMapFile(frontendName))
-	res = append(res, flatStorage.GetListenerRouteExactMatchMapFile(frontendName))
-	res = append(res, flatStorage.GetListenerRouteWildcardMatchMapFile(frontendName))
-	res = append(res, flatStorage.GetPathExactMapFile(frontendName))
-	res = append(res, flatStorage.GetPathPrefixMapFile(frontendName))
-	res = append(res, flatStorage.GetPathRegexMapFile(frontendName))
-	res = append(res, flatStorage.GetSniMapFile(frontendName))
-	res = append(res, flatStorage.GetTCPRouteMapFile(frontendName))
+	res = append(res, storage.GetListenerExactMatchMapFile(frontendName))
+	res = append(res, storage.GetListenerWildcardMatchMapFile(frontendName))
+	res = append(res, storage.GetListenerRouteExactMatchMapFile(frontendName))
+	res = append(res, storage.GetListenerRouteWildcardMatchMapFile(frontendName))
+	res = append(res, storage.GetPathExactMapFile(frontendName))
+	res = append(res, storage.GetPathPrefixMapFile(frontendName))
+	res = append(res, storage.GetPathRegexMapFile(frontendName))
+	res = append(res, storage.GetSniMapFile(frontendName))
+	res = append(res, storage.GetTCPRouteMapFile(frontendName))
 
 	return res
 }
