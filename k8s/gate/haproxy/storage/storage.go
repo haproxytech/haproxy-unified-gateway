@@ -43,7 +43,7 @@ const (
 	StructureTypeMapsDefault = "default"
 
 	// StructureTypeMapsFlat handles a flat layout algorithm to stores the map files.
-	// see FlatMapsStorage for more information.
+	// see flatLayout for more information.
 	StructureTypeMapsFlat = "map-flat"
 
 	// StructureTypeCertFlat handles a flat layout algorithm to stores the cert list and cert files.
@@ -121,14 +121,16 @@ type MapsStorage interface {
 // The logger is used to log messages related to the MapsStorage instance.
 // The maps base directory is the directory where the maps storage will store the maps files.
 func NewMapsStorage(logger *slog.Logger, mapsBaseDir string, structureType StructureType) MapsStorage {
+	var layout mapFileLayout
 	switch structureType {
 	case StructureTypeMapsDefault:
-		return NewDefaultMapsStorage(logger, mapsBaseDir)
+		layout = &nestedLayout{baseDir: mapsBaseDir, logger: logger}
 	case StructureTypeMapsFlat:
-		return NewFlatMapsStorage(logger, mapsBaseDir)
+		layout = &flatLayout{baseDir: mapsBaseDir, logger: logger}
 	default:
 		panic("invalid structure type")
 	}
+	return newMapsStorageWithLayout(logger, mapsBaseDir, layout)
 }
 
 // create a new instance of CertificateStorage according to structureType.
