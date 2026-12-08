@@ -16,13 +16,8 @@ package listenerset
 
 import (
 	"path"
-	"path/filepath"
-	"slices"
-	"time"
 
-	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -32,75 +27,9 @@ import (
 // GEP-1713 gives it its own reference scope -- and the crt-list of a port both origins
 // share is where those two origins have to meet.
 //
-// The framework's ExpectCertificates and ExpectCrtLists compare *global* counts, which a
-// suite where several cases bring certificates cannot use: a frontend another case is
-// still tearing down makes the count wrong for a reason that has nothing to do with the
-// case being asserted. The helpers below are therefore scoped to one frontend and one
-// certificate.
-const (
-	tlsWaitInterval = 500 * time.Millisecond
-	tlsWaitTimeout  = 30 * time.Second
-)
-
-// certificatePath is where the controller writes the PEM of a referenced Secret:
-// <certs>/<secret namespace>/<secret name's first two characters>/<link id>_<namespace>_<name>.pem.
-func (s *ListenerSetSuite) certificatePath(secretNamespace, secretName string) string {
-	return path.Join(s.IntTest().HaproxyCfgDir, "certs", secretNamespace, secretName[:2],
-		"hug_"+secretNamespace+"_"+secretName+".pem")
-}
-
-// crtListOf reads the crt-list HAProxy was given for one frontend. The port is written as
-// the manifest's template port and substituted, because HAProxy names the file after the
-// port it actually bound.
-func (s *ListenerSetSuite) crtListOf(frontend string) ([]string, error) {
-	expected := futils.FilePath{
-		Dir:      path.Join(s.IntTest().HaproxyCfgDir, "certlists"),
-		FileName: "/hug_" + frontend + ".list",
-	}
-	actualFullPath := utils.SubstitutePortsInString(expected.FullPath(), s.IntTest().PortMap)
-	actual := futils.FilePath{
-		Dir:      filepath.Dir(actualFullPath),
-		FileName: "/" + filepath.Base(actualFullPath),
-	}
-	return actual.ReadLines()
-}
-
-// ExpectCrtList asserts, as an exact set, the certificates the frontend serves. A
-// certificate the entry references but is not allowed to use must be absent from it.
-func (s *ListenerSetSuite) ExpectCrtList(frontend string, expectedCerts []string) {
-	s.T().Helper()
-	want := slices.Clone(expectedCerts)
-	slices.Sort(want)
-
-	var got []string
-	matches := utils.WaitFor(s.IntTest().Ctx, tlsWaitInterval, tlsWaitTimeout, func() bool {
-		read, err := s.crtListOf(frontend)
-		if err != nil {
-			return false
-		}
-		got = slices.Clone(read)
-		slices.Sort(got)
-		return slices.Equal(got, want)
-	})
-	s.Require().Truef(matches, "crt-list of frontend %s: want %v, got %v", frontend, want, got)
-}
-
-// ExpectCertificateLoaded asserts that HAProxy has a certificate at certPath and that it
-// carries expectedSubject. Reading it through the runtime is what tells a PEM written on
-// disk from one a crt-list actually references.
-func (s *ListenerSetSuite) ExpectCertificateLoaded(certPath, expectedSubject string) {
-	s.T().Helper()
-	var subject string
-	loaded := utils.WaitFor(s.IntTest().Ctx, tlsWaitInterval, tlsWaitTimeout, func() bool {
-		cert, err := s.IntTest().RuntimeClient.ShowCertificate(certPath)
-		if err != nil || cert == nil {
-			return false
-		}
-		subject = cert.Subject
-		return subject == expectedSubject
-	})
-	s.Require().Truef(loaded, "certificate %s: want subject %q, got %q", certPath, expectedSubject, subject)
-}
+// The expectations live in each fixture's expectations/ directory. The base helpers used
+// here are scoped to one frontend and one certificate, so a suite where several cases
+// bring certificates does not depend on another case's teardown for a count.
 
 // listenerSetCertificateGrant builds, in the Secret's namespace, a grant for a
 // cross-namespace certificateRef. fromKind is the resource the grant names as the one
@@ -138,15 +67,13 @@ func (s *ListenerSetSuite) Test_6_TLS_Two_Origins() {
 	ns := s.IntTest().Namespace
 	frontend := "https_31445"
 
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset-tls", "ls-tls-listener", acceptedEntry())
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-tls", listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-tls", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway", 1)
 
-	gatewayCert := s.certificatePath(ns, "offload")
-	entryCert := s.certificatePath(ns, "offload2")
-	s.ExpectCrtList(frontend, []string{gatewayCert, entryCert})
-	s.ExpectCertificateLoaded(gatewayCert, "/CN=offload.haproxy")
-	s.ExpectCertificateLoaded(entryCert, "/CN=offload2.haproxy")
+	s.ExpectCrtList(ctx, frontend,
+		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists.yaml")))
+	s.ExpectCertificatesLoaded(ctx,
+		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates.yaml")))
 
 	// The entry's hostname is what picks it out of that shared frontend, and the map line
 	// is attributed to the ListenerSet that declares it, not to the Gateway.
@@ -177,23 +104,18 @@ func (s *ListenerSetSuite) Test_7_TLS_ReferenceGrant_From_The_ListenerSet() {
 	ns := s.IntTest().Namespace
 	frontend := "https_31444"
 	lsetName := "listenerset-grant"
-	entryName := "ls-grant-listener"
-	gatewayCert := s.certificatePath(ns, "offload")
-	entryCert := s.certificatePath(secretNamespace, "ls-grant-cert")
 
 	s.CreateFixturesInNamespace(fixturePath, secretNamespace, []string{"ls-grant-cert.yaml"})
 	defer s.CleanupFixturesInNamespace(fixturePath, secretNamespace, []string{"ls-grant-cert.yaml"})
 
 	// Nothing permits the reference yet, so the entry keeps ResolvedRefs=False and its
 	// certificate is not configured: the shared frontend serves the Gateway's own
-	// certificate only. Its other conditions are the implementation's to render, hence the
-	// presence assertion rather than the exact set the permitted state is asserted with.
-	s.ExpectListenerSetEntryHasCondition(ctx, ns, lsetName, entryName, metav1.Condition{
-		Type:   string(gatewayv1.ListenerEntryConditionResolvedRefs),
-		Status: metav1.ConditionFalse,
-		Reason: string(gatewayv1.ListenerEntryReasonRefNotPermitted),
-	})
-	s.ExpectCrtList(frontend, []string{gatewayCert})
+	// certificate only. The whole condition set is asserted, not only the refused
+	// reference: acceptance is not a reference problem, and programmation is denied
+	// because of the refusal.
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-without-grant.yaml"))
+	s.ExpectCrtList(ctx, frontend,
+		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-without-grant.yaml")))
 
 	grant := s.listenerSetCertificateGrant("allow-listener-set-cert", "ListenerSet", "ls-grant-cert")
 	s.Require().NoError(utils.CreateRuntimeObject(ctx, s.IntTest().Client, grant, true))
@@ -201,10 +123,11 @@ func (s *ListenerSetSuite) Test_7_TLS_ReferenceGrant_From_The_ListenerSet() {
 		_ = utils.DeleteRuntimeObject(ctx, s.IntTest().Client, grant, false)
 	}()
 
-	s.ExpectListenerSetEntryConditions(ctx, ns, lsetName, entryName, acceptedEntry())
-	s.ExpectListenerSetConditions(ctx, ns, lsetName, listenerSetServable())
-	s.ExpectCrtList(frontend, []string{gatewayCert, entryCert})
-	s.ExpectCertificateLoaded(entryCert, "/CN=offload2.haproxy")
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-with-grant.yaml"))
+	s.ExpectCrtList(ctx, frontend,
+		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-with-grant.yaml")))
+	s.ExpectCertificatesLoaded(ctx,
+		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates-entry.yaml")))
 }
 
 // Test_8_TLS_Grant_Naming_The_Gateway_Does_Not_Cover is the same reference as case 7, with
@@ -225,9 +148,6 @@ func (s *ListenerSetSuite) Test_8_TLS_Grant_Naming_The_Gateway_Does_Not_Cover() 
 	ns := s.IntTest().Namespace
 	frontend := "https_8443"
 	lsetName := "listenerset-grant-wrong-origin"
-	entryName := "ls-wrong-origin-listener"
-	gatewayCert := s.certificatePath(ns, "offload")
-	entryCert := s.certificatePath(secretNamespace, "ls-grant-cert")
 
 	s.CreateFixturesInNamespace(fixturePath, secretNamespace, []string{"ls-grant-cert.yaml"})
 	defer s.CleanupFixturesInNamespace(fixturePath, secretNamespace, []string{"ls-grant-cert.yaml"})
@@ -238,12 +158,9 @@ func (s *ListenerSetSuite) Test_8_TLS_Grant_Naming_The_Gateway_Does_Not_Cover() 
 		_ = utils.DeleteRuntimeObject(ctx, s.IntTest().Client, wrongOrigin, false)
 	}()
 
-	s.ExpectListenerSetEntryHasCondition(ctx, ns, lsetName, entryName, metav1.Condition{
-		Type:   string(gatewayv1.ListenerEntryConditionResolvedRefs),
-		Status: metav1.ConditionFalse,
-		Reason: string(gatewayv1.ListenerEntryReasonRefNotPermitted),
-	})
-	s.ExpectCrtList(frontend, []string{gatewayCert})
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-wrong-origin.yaml"))
+	s.ExpectCrtList(ctx, frontend,
+		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-wrong-origin.yaml")))
 
 	rightOrigin := s.listenerSetCertificateGrant("allow-listener-set-cert", "ListenerSet", "ls-grant-cert")
 	s.Require().NoError(utils.CreateRuntimeObject(ctx, s.IntTest().Client, rightOrigin, true))
@@ -251,9 +168,11 @@ func (s *ListenerSetSuite) Test_8_TLS_Grant_Naming_The_Gateway_Does_Not_Cover() 
 		_ = utils.DeleteRuntimeObject(ctx, s.IntTest().Client, rightOrigin, false)
 	}()
 
-	s.ExpectListenerSetEntryConditions(ctx, ns, lsetName, entryName, acceptedEntry())
-	s.ExpectCrtList(frontend, []string{gatewayCert, entryCert})
-	s.ExpectCertificateLoaded(entryCert, "/CN=offload2.haproxy")
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-right-origin.yaml"))
+	s.ExpectCrtList(ctx, frontend,
+		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-right-origin.yaml")))
+	s.ExpectCertificatesLoaded(ctx,
+		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates-entry.yaml")))
 }
 
 // Test_9_TLS_Grant_Revoked is case 7 backwards: the grant is there from the start, and
@@ -275,9 +194,6 @@ func (s *ListenerSetSuite) Test_9_TLS_Grant_Revoked() {
 	ns := s.IntTest().Namespace
 	frontend := "https_9090"
 	lsetName := "listenerset-grant-revoked"
-	entryName := "ls-revoked-listener"
-	gatewayCert := s.certificatePath(ns, "offload")
-	entryCert := s.certificatePath(secretNamespace, "ls-grant-cert")
 
 	s.CreateFixturesInNamespace(fixturePath, secretNamespace, []string{"ls-grant-cert.yaml"})
 	defer s.CleanupFixturesInNamespace(fixturePath, secretNamespace, []string{"ls-grant-cert.yaml"})
@@ -287,10 +203,11 @@ func (s *ListenerSetSuite) Test_9_TLS_Grant_Revoked() {
 	grant := s.listenerSetCertificateGrant("allow-listener-set-cert", "ListenerSet", "ls-grant-cert")
 	s.Require().NoError(utils.CreateRuntimeObject(ctx, s.IntTest().Client, grant, true))
 
-	s.ExpectListenerSetEntryConditions(ctx, ns, lsetName, entryName, acceptedEntry())
-	s.ExpectListenerSetConditions(ctx, ns, lsetName, listenerSetServable())
-	s.ExpectCrtList(frontend, []string{gatewayCert, entryCert})
-	s.ExpectCertificateLoaded(entryCert, "/CN=offload2.haproxy")
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-permitted.yaml"))
+	s.ExpectCrtList(ctx, frontend,
+		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-permitted.yaml")))
+	s.ExpectCertificatesLoaded(ctx,
+		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates-entry.yaml")))
 
 	// Revoked: the reference stops resolving, the entry is no longer servable, and the
 	// certificate it brought leaves the crt-list while the Gateway's own stays. A failure
@@ -298,11 +215,7 @@ func (s *ListenerSetSuite) Test_9_TLS_Grant_Revoked() {
 	// namespace it lives in.
 	s.Require().NoError(utils.DeleteRuntimeObject(ctx, s.IntTest().Client, grant, false))
 
-	s.ExpectListenerSetEntryHasCondition(ctx, ns, lsetName, entryName, metav1.Condition{
-		Type:   string(gatewayv1.ListenerEntryConditionResolvedRefs),
-		Status: metav1.ConditionFalse,
-		Reason: string(gatewayv1.ListenerEntryReasonRefNotPermitted),
-	})
-	s.ExpectListenerSetConditions(ctx, ns, lsetName, listenerSetNotServable())
-	s.ExpectCrtList(frontend, []string{gatewayCert})
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-revoked.yaml"))
+	s.ExpectCrtList(ctx, frontend,
+		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-revoked.yaml")))
 }

@@ -1,3 +1,4 @@
+# HAProxy backend as read from the runtime API (not a Kubernetes status).
 parents:
 - conditions:
   - message: Route Accepted

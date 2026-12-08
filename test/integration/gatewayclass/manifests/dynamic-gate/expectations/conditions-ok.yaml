@@ -1,3 +1,4 @@
+# GatewayClass.status.conditions, as published by the controller.
 - message: GatewayClass is accepted
   reason: Accepted
   status: "True"

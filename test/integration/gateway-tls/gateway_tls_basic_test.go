@@ -51,7 +51,7 @@ func (s *GatewayTLSTestSuite) Test_Gateway_TLS_missingSecret() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectGwConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Check Maps
 	mapFileRelativePath := "hug_" + s.IntTest().Namespace + "_gateway_http"
@@ -78,7 +78,7 @@ func (s *GatewayTLSTestSuite) Test_Gateway_TLS_okSecret() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectGwConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Check Maps
 	mapFileRelativePath := "hug_" + s.IntTest().Namespace + "_gateway_http"
@@ -106,19 +106,19 @@ func (s *GatewayTLSTestSuite) Test_Gateway_TLS_Dynamic_ok_missing_ok_Secret() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectGwConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// 2 - Delete the secret
 	secret := s.deleteSecret("offload")
 	expectedListenerStatusesPath = path.Join(expectationsPath, "gw-listener_statuses_ko_2.yaml")
 	expectedListenerStatuses = s.YamlToListenerStatuses(expectedListenerStatusesPath)
-	s.expectGwConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// // 3 - Re-create the secret
 	s.createSecret(secret)
 	expectedListenerStatusesPath = path.Join(expectationsPath, "gw-listener_statuses_ok_3.yaml")
 	expectedListenerStatuses = s.YamlToListenerStatuses(expectedListenerStatusesPath)
-	s.expectGwConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Check Maps
 	mapFileRelativePath := "hug_" + s.IntTest().Namespace + "_gateway_http"

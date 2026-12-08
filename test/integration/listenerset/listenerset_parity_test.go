@@ -19,9 +19,6 @@ import (
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // The parity cases: a Gateway listener and a ListenerSet entry declaring the same
@@ -54,8 +51,7 @@ func (s *ListenerSetSuite) Test_10_TLSRoute_Parity_From_One_Route() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "parity-listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "parity-listenerset", "tls", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "parity-listenerset", expectationPath(fixturePath, "status.yaml"))
 
 	// One route, two parents: each side counts it against the listener it names, so both
 	// counts prove the route reached that side rather than the other.
@@ -81,8 +77,7 @@ func (s *ListenerSetSuite) Test_11_TLSRoute_Parity_From_Two_Routes() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "parity-listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "parity-listenerset", "tls", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "parity-listenerset", expectationPath(fixturePath, "status.yaml"))
 
 	s.ExpectAttachedRoute(ctx, ns, "parity-gateway", "tls", 1)
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "parity-listenerset", "tls", 1)
@@ -103,21 +98,15 @@ func (s *ListenerSetSuite) Test_12_HTTPRoute_Parity_From_One_Route() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "parity-listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "parity-listenerset", "http", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "parity-listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectAttachedRoute(ctx, ns, "parity-gateway", "http", 1)
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "parity-listenerset", "http", 1)
 
 	// The route is accepted on both of its parents, and named by each of them: on a
 	// Gateway listener the parent is the Gateway, and on a contributed one it is the
 	// ListenerSet.
-	accepted := metav1.Condition{
-		Type:   string(gatewayv1.RouteConditionAccepted),
-		Status: metav1.ConditionTrue,
-		Reason: string(gatewayv1.RouteReasonAccepted),
-	}
-	s.ExpectRouteParentHasCondition(ctx, ns, "parity-route", parityGatewayParentRef("http"), accepted)
-	s.ExpectRouteParentHasCondition(ctx, ns, "parity-route", listenerSetParentRef("parity-listenerset", "http"), accepted)
+	s.ExpectRouteConditionsUpdated(ctx, ns, "parity-route",
+		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
 
 	s.expectHTTPRouteParity(ns)
 }
@@ -136,8 +125,7 @@ func (s *ListenerSetSuite) Test_13_HTTPRoute_Parity_From_Two_Routes() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "parity-listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "parity-listenerset", "http", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "parity-listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectAttachedRoute(ctx, ns, "parity-gateway", "http", 1)
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "parity-listenerset", "http", 1)
 
@@ -164,23 +152,17 @@ func (s *ListenerSetSuite) Test_14_HTTPSRoute_Parity_From_One_Route() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "parity-listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "parity-listenerset", "https", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "parity-listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectAttachedRoute(ctx, ns, "parity-gateway", "https", 1)
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "parity-listenerset", "https", 1)
 
-	accepted := metav1.Condition{
-		Type:   string(gatewayv1.RouteConditionAccepted),
-		Status: metav1.ConditionTrue,
-		Reason: string(gatewayv1.RouteReasonAccepted),
-	}
-	s.ExpectRouteParentHasCondition(ctx, ns, "parity-route", parityGatewayParentRef("https"), accepted)
-	s.ExpectRouteParentHasCondition(ctx, ns, "parity-route", listenerSetParentRef("parity-listenerset", "https"), accepted)
+	s.ExpectRouteConditionsUpdated(ctx, ns, "parity-route",
+		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
 
 	// Both PEMs are the same material, so the subject does not tell the two sides apart: what
 	// this asserts is that each side loaded the file its own reference names.
-	s.ExpectCertificateLoaded(s.certificatePath(ns, "parity-gateway-cert"), "/CN=offload.haproxy")
-	s.ExpectCertificateLoaded(s.certificatePath(ns, "parity-listenerset-cert"), "/CN=offload.haproxy")
+	s.ExpectCertificatesLoaded(ctx,
+		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates.yaml")))
 
 	s.expectHTTPSRouteParity(ns)
 }
@@ -201,19 +183,27 @@ func (s *ListenerSetSuite) Test_15_HTTPSRoute_Parity_From_Two_Routes() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "parity-listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "parity-listenerset", "https", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "parity-listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectAttachedRoute(ctx, ns, "parity-gateway", "https", 1)
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "parity-listenerset", "https", 1)
 
-	s.ExpectCertificateLoaded(s.certificatePath(ns, "parity-gateway-cert"), "/CN=offload.haproxy")
-	s.ExpectCertificateLoaded(s.certificatePath(ns, "parity-listenerset-cert"), "/CN=offload.haproxy")
+	s.ExpectCertificatesLoaded(ctx,
+		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates.yaml")))
 
 	s.expectHTTPSRouteParity(ns, base.NamingDifference{"parity-route-gateway", "parity-route-listener-set"})
 }
 
 // expectTLSRouteParity compares the two passthrough frontends of a parity case and their
 // maps.
+// certificatePath is where the controller writes the PEM of a referenced Secret:
+// <certs>/<secret namespace>/<secret name's first two characters>/<link id>_<namespace>_<name>.pem.
+// It is used to name the one difference the parity comparison tolerates between
+// two terminating listeners, not to build an expectation.
+func (s *ListenerSetSuite) certificatePath(secretNamespace, secretName string) string {
+	return path.Join(s.IntTest().HaproxyCfgDir, "certs", secretNamespace, secretName[:2],
+		"hug_"+secretNamespace+"_"+secretName+".pem")
+}
+
 func (s *ListenerSetSuite) expectTLSRouteParity(ns string, extra ...base.NamingDifference) {
 	s.expectConfigurationParity(ns, "hug_tls_8088", "hug_tls_8081", extra...)
 }
@@ -281,14 +271,4 @@ func parityNaming(ns string, extra ...base.NamingDifference) []base.NamingDiffer
 // namespace and name of the declaring object.
 func holder(ns, name string) string {
 	return ns + "/" + name
-}
-
-// parityGatewayParentRef names one of the reference Gateway's own listeners. The suite's
-// gatewayParentRef names its usual fixture gateway, and these cases declare their own.
-func parityGatewayParentRef(sectionName string) gatewayv1.ParentReference {
-	return gatewayv1.ParentReference{
-		Kind:        new(gatewayv1.Kind("Gateway")),
-		Name:        "parity-gateway",
-		SectionName: new(gatewayv1.SectionName(sectionName)),
-	}
 }

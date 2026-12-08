@@ -1,0 +1,4 @@
+crtlists:
+- file: hug_https_8443.list
+  certificates:
+  - certs/e2e-tests-ingress/in/hug_e2e-tests-ingress_ingress-tls.pem

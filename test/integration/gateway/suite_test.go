@@ -15,18 +15,7 @@
 package gateway
 
 import (
-	"context"
-
-	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/status"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
-	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
-
-	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 type GatewaySuite struct {
@@ -39,36 +28,4 @@ func (s *GatewaySuite) SetupSuite() {
 
 func (s *GatewaySuite) TearDownSuite() {
 	s.BaseSuite.TearDownSuite()
-}
-
-func (s *GatewaySuite) expectConditionsUpdated(ctx context.Context, namespace, name string,
-	expectedConditions conditions.Conditions,
-	expectedListenerStatuses []gatewayv1.ListenerStatus,
-) {
-	gw := &gatewayv1.Gateway{}
-	var gotConditions conditions.Conditions
-	if !utils.WaitFor(ctx, interval, timeout, func() bool {
-		if err := s.IntTest().Client.Get(
-			s.IntTest().Ctx,
-			types.NamespacedName{Name: name, Namespace: namespace}, gw,
-		); err != nil {
-			return false
-		}
-
-		gotConditions = conditions.NewConditionsFromMetav1Conditions(gw.Status.Conditions)
-
-		if resGwConds := gotConditions.Equal(expectedConditions); !resGwConds {
-			return false
-		}
-
-		return status.ListenerStatusesEqual(gw.Status.Listeners, expectedListenerStatuses)
-	}) {
-		// Define the option
-		opts := cmpopts.IgnoreTypes(v1.Time{})
-		diffConds := cmp.Diff(expectedConditions, gotConditions, opts)
-		utils.SortListenerStatus(expectedListenerStatuses)
-		utils.SortListenerStatus(gw.Status.Listeners)
-		diffListeners := cmp.Diff(expectedListenerStatuses, gw.Status.Listeners, opts)
-		s.T().Fatalf("conditions not correct for Gateway [%s/%s]. Diff conds: \n%v. Diff listener conds \n%v", namespace, name, diffConds, diffListeners)
-	}
 }

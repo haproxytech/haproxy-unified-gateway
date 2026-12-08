@@ -1,0 +1,23 @@
+# Gateway.status.listeners: only the listener the Gateway declares itself. The
+# contributed entries are reported in their ListenerSets' own status.listeners.
+- name: gateway-listener
+  attachedRoutes: 0
+  supportedKinds:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+  conditions:
+  - type: Accepted
+    status: "True"
+    reason: Accepted
+    message: Listener is accepted
+    observedGeneration: 1
+  - type: ResolvedRefs
+    status: "True"
+    reason: ResolvedRefs
+    message: Listener references have been resolved
+    observedGeneration: 1
+  - type: Programmed
+    status: "True"
+    reason: Programmed
+    message: Listener is programmed in Haproxy
+    observedGeneration: 1

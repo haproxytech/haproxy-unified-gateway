@@ -22,43 +22,40 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+	"sigs.k8s.io/yaml"
 )
 
-// Conditions of a ListenerSet are asserted on Type, Status and Reason only.
+// Conditions are compared as a set, on every field a condition carries except
+// LastTransitionTime: that one is a timestamp rather than part of the condition's
+// identity, and the other suites' whole-object comparisons ignore it too. Message
+// and ObservedGeneration are compared, so an expectation is the object's status and
+// not a summary of it.
 //
-// Message is free text: the unit tests of k8s/gate/conditions already pin it, and
-// asserting it here would make the expectation a transcript of the implementation
-// rather than a statement about the object's state. ObservedGeneration is left out
-// for the same reason -- it counts updates, so an expectation about it asserts an
-// implementation detail.
-//
-// sameConditionSet compares the sets exactly, which is what lets a case assert an
-// absence: an entry in no conflict must carry no Conflicted condition at all.
+// Comparing the sets exactly is also what lets a case assert an absence: an entry
+// in no conflict must carry no Conflicted condition at all.
 func sameConditionSet(expected, got []metav1.Condition) (bool, string) {
-	spell := func(c metav1.Condition) string {
-		return fmt.Sprintf("%s=%s/%s", c.Type, c.Status, c.Reason)
+	diff := cmp.Diff(normalizeConditions(expected), normalizeConditions(got))
+	return diff == "", diff
+}
+
+// normalizeConditions copies the conditions, drops the transition time and sorts
+// them by type, so that a list whose order the API does not fix compares as a set.
+func normalizeConditions(conds []metav1.Condition) []metav1.Condition {
+	normalized := slices.Clone(conds)
+	for i := range normalized {
+		normalized[i].LastTransitionTime = metav1.Time{}
 	}
-	expectedSpellings := make([]string, 0, len(expected))
-	for _, c := range expected {
-		expectedSpellings = append(expectedSpellings, spell(c))
-	}
-	gotSpellings := make([]string, 0, len(got))
-	for _, c := range got {
-		gotSpellings = append(gotSpellings, spell(c))
-	}
-	slices.Sort(expectedSpellings)
-	slices.Sort(gotSpellings)
-	if !slices.Equal(expectedSpellings, gotSpellings) {
-		return false, fmt.Sprintf("got [%s], expected [%s]",
-			strings.Join(gotSpellings, ", "), strings.Join(expectedSpellings, ", "))
-	}
-	return true, ""
+	slices.SortFunc(normalized, func(a, b metav1.Condition) int {
+		return strings.Compare(a.Type, b.Type)
+	})
+	return normalized
 }
 
 // conditionPresents reports whether a condition with the same Type, Status and
@@ -74,75 +71,66 @@ func conditionPresents(expected metav1.Condition, got []metav1.Condition) bool {
 	return false
 }
 
-// ExpectListenerSetConditions waits for the ListenerSet's own status.conditions.
-func (b *BaseSuite) ExpectListenerSetConditions(ctx context.Context, namespace, name string, expected []metav1.Condition) {
-	var got []metav1.Condition
+// listenerSetStatusExpectation is the shape of a ListenerSet status expectation:
+// the conditions on the ListenerSet object, and the conditions on each entry it
+// reports. Both are compared as exact sets.
+type listenerSetStatusExpectation struct {
+	Conditions []metav1.Condition                  `json:"conditions"`
+	Listeners  []listenerSetEntryStatusExpectation `json:"listeners"`
+}
+
+type listenerSetEntryStatusExpectation struct {
+	Name       string             `json:"name"`
+	Conditions []metav1.Condition `json:"conditions"`
+}
+
+// ExpectListenerSetStatus waits for the ListenerSet's whole status to match the
+// expectation file: status.conditions and status.listeners[].conditions. Conditions
+// are compared as exact sets on every field except LastTransitionTime; the entries
+// are compared by name, so an extra or missing entry fails.
+func (b *BaseSuite) ExpectListenerSetStatus(ctx context.Context, namespace, name, expectationPath string) {
+	var expected listenerSetStatusExpectation
+	b.Require().NoError(yaml.Unmarshal(b.readExpectationFile(expectationPath), &expected))
+
 	var why string
 	if !utils.WaitFor(ctx, interval, timeout, func() bool {
 		lset := &gatewayv1.ListenerSet{}
 		if err := b.IntTest().Client.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, lset); err != nil {
-			// Recorded rather than left blank: a read that keeps failing is a case
-			// naming something that is not there, and an empty explanation reads as a
-			// comparison that found nothing to say.
 			why = fmt.Sprintf("the ListenerSet could not be read: %v", err)
 			return false
 		}
-		got = lset.Status.Conditions
 		var ok bool
-		ok, why = sameConditionSet(expected, got)
+		ok, why = listenerSetStatusMatches(expected, lset.Status)
 		return ok
 	}) {
-		b.T().Fatalf("ListenerSet %s/%s conditions not correct: %s", namespace, name, why)
+		b.T().Fatalf("ListenerSet %s/%s status not correct: %s", namespace, name, why)
 	}
 }
 
-// ExpectListenerSetEntryConditions waits for the conditions of one entry of a
-// ListenerSet, that is status.listeners[].conditions, addressed by entry name. The
-// set is compared exactly.
-func (b *BaseSuite) ExpectListenerSetEntryConditions(ctx context.Context, namespace, lsetName, entryName string, expected []metav1.Condition) {
-	var why string
-	if !utils.WaitFor(ctx, interval, timeout, func() bool {
-		lset := &gatewayv1.ListenerSet{}
-		if err := b.IntTest().Client.Get(ctx, types.NamespacedName{Name: lsetName, Namespace: namespace}, lset); err != nil {
-			why = fmt.Sprintf("the ListenerSet could not be read: %v", err)
-			return false
-		}
-		for _, entry := range lset.Status.Listeners {
-			if string(entry.Name) != entryName {
-				continue
-			}
-			ok, reason := sameConditionSet(expected, entry.Conditions)
-			why = reason
-			return ok
-		}
-		why = fmt.Sprintf("entry %s is absent from status.listeners", entryName)
-		return false
-	}) {
-		b.T().Fatalf("ListenerSet %s/%s entry %s conditions not correct: %s", namespace, lsetName, entryName, why)
+func listenerSetStatusMatches(expected listenerSetStatusExpectation, got gatewayv1.ListenerSetStatus) (bool, string) {
+	ok, why := sameConditionSet(expected.Conditions, got.Conditions)
+	if !ok {
+		return false, fmt.Sprintf("status.conditions: %s", why)
 	}
-}
 
-// ExpectListenerSetEntryHasCondition waits for one condition of an entry to be
-// present, whatever the entry's other conditions are.
-func (b *BaseSuite) ExpectListenerSetEntryHasCondition(ctx context.Context, namespace, lsetName, entryName string, expected metav1.Condition) {
-	var got []metav1.Condition
-	if !utils.WaitFor(ctx, interval, timeout, func() bool {
-		lset := &gatewayv1.ListenerSet{}
-		if err := b.IntTest().Client.Get(ctx, types.NamespacedName{Name: lsetName, Namespace: namespace}, lset); err != nil {
-			return false
-		}
-		for _, entry := range lset.Status.Listeners {
-			if string(entry.Name) != entryName {
-				continue
-			}
-			got = entry.Conditions
-			return conditionPresents(expected, got)
-		}
-		return false
-	}) {
-		b.T().Fatalf("ListenerSet %s/%s entry %s has no %s=%s/%s: got %+v",
-			namespace, lsetName, entryName, expected.Type, expected.Status, expected.Reason, got)
+	gotEntries := make(map[string][]metav1.Condition, len(got.Listeners))
+	for _, entry := range got.Listeners {
+		gotEntries[string(entry.Name)] = entry.Conditions
 	}
+	if len(gotEntries) != len(expected.Listeners) {
+		return false, fmt.Sprintf("status.listeners has %d entries, expected %d", len(gotEntries), len(expected.Listeners))
+	}
+	for _, entry := range expected.Listeners {
+		gotConditions, found := gotEntries[entry.Name]
+		if !found {
+			return false, fmt.Sprintf("status.listeners has no entry %q", entry.Name)
+		}
+		ok, why = sameConditionSet(entry.Conditions, gotConditions)
+		if !ok {
+			return false, fmt.Sprintf("status.listeners[%s].conditions: %s", entry.Name, why)
+		}
+	}
+	return true, ""
 }
 
 // ExpectListenerSetEntryAttachedRoutes waits for the attachedRoutes an entry reports.
@@ -160,29 +148,6 @@ func (b *BaseSuite) ExpectListenerSetEntryAttachedRoutes(ctx context.Context, na
 		return false
 	}) {
 		b.T().Fatalf("ListenerSet %s/%s entry %s attachedRoutes is not %d", namespace, lsetName, entryName, expected)
-	}
-}
-
-// ExpectListenerSetEntries waits for the exact set of entry names a ListenerSet
-// reports, which is how a case asserts that an entry reported as invalid is still
-// reported -- the API asks for an entry per listener, not per valid listener.
-func (b *BaseSuite) ExpectListenerSetEntries(ctx context.Context, namespace, lsetName string, expected []string) {
-	var got []string
-	if !utils.WaitFor(ctx, interval, timeout, func() bool {
-		lset := &gatewayv1.ListenerSet{}
-		if err := b.IntTest().Client.Get(ctx, types.NamespacedName{Name: lsetName, Namespace: namespace}, lset); err != nil {
-			return false
-		}
-		got = make([]string, 0, len(lset.Status.Listeners))
-		for _, entry := range lset.Status.Listeners {
-			got = append(got, string(entry.Name))
-		}
-		slices.Sort(got)
-		expectedSorted := slices.Clone(expected)
-		slices.Sort(expectedSorted)
-		return slices.Equal(got, expectedSorted)
-	}) {
-		b.T().Fatalf("ListenerSet %s/%s entries are %v, expected %v", namespace, lsetName, got, expected)
 	}
 }
 
@@ -328,89 +293,5 @@ func (b *BaseSuite) ExpectListenerSetDeleted(ctx context.Context, namespace, nam
 		return apierrors.IsNotFound(err)
 	}) {
 		b.T().Fatalf("ListenerSet %s/%s still exists", namespace, name)
-	}
-}
-
-// ExpectRouteParentHasCondition waits for one route to carry a condition on a given
-// parent, and asserts it by presence rather than by set.
-//
-// The exact set a route publishes for a parent is assembled by two passes -- the
-// parentRef check, then the resolution of its rules' references -- so which conditions
-// accompany the one asserted here is not something a caller should have to know. The
-// parent is identified by kind, name and sectionName, which is also what says *which*
-// parent the route blamed: a refusal that names a ListenerSet is a different claim from
-// one that names its Gateway.
-func (b *BaseSuite) ExpectRouteParentHasCondition(ctx context.Context, namespace, routeName string, parent gatewayv1.ParentReference, expected metav1.Condition) {
-	var got []metav1.Condition
-	var seen []string
-	if !utils.WaitFor(ctx, interval, timeout, func() bool {
-		route := &gatewayv1.HTTPRoute{}
-		if err := b.IntTest().Client.Get(ctx, types.NamespacedName{Name: routeName, Namespace: namespace}, route); err != nil {
-			return false
-		}
-		seen = seen[:0]
-		for _, parentStatus := range route.Status.Parents {
-			seen = append(seen, fmt.Sprintf("%s/%s/%s", derefKind(parentStatus.ParentRef.Kind), parentStatus.ParentRef.Name, derefSectionName(parentStatus.ParentRef.SectionName)))
-			if !sameParentRef(parentStatus.ParentRef, parent) {
-				continue
-			}
-			got = parentStatus.Conditions
-			return conditionPresents(expected, got)
-		}
-		return false
-	}) {
-		b.T().Fatalf("route %s/%s has no %s=%s/%s on parent %s/%s/%s; conditions found: %+v; parents seen: %v",
-			namespace, routeName, expected.Type, expected.Status, expected.Reason,
-			derefKind(parent.Kind), parent.Name, derefSectionName(parent.SectionName), got, seen)
-	}
-}
-
-// sameParentRef compares the fields a route's parentRef is identified by. Kind and
-// sectionName are optional in the spec, so an absent one matches an absent one.
-func sameParentRef(got, expected gatewayv1.ParentReference) bool {
-	return derefKind(got.Kind) == derefKind(expected.Kind) &&
-		got.Name == expected.Name &&
-		derefSectionName(got.SectionName) == derefSectionName(expected.SectionName)
-}
-
-func derefKind(kind *gatewayv1.Kind) string {
-	if kind == nil {
-		return "Gateway"
-	}
-	return string(*kind)
-}
-
-func derefSectionName(name *gatewayv1.SectionName) string {
-	if name == nil {
-		return ""
-	}
-	return string(*name)
-}
-
-// ExpectRouteHasNoParent waits for a route to publish no status for a given parent.
-//
-// It is the mirror of ExpectRouteParentHasCondition and has the same blind spot in
-// reverse: "no entry" is true before the controller has looked at the route, so a case
-// that asserts it must first wait for another parent of the same route to be published.
-// The pair is what makes the absence a statement about the controller rather than about
-// the test's timing.
-func (b *BaseSuite) ExpectRouteHasNoParent(ctx context.Context, namespace, routeName string, parent gatewayv1.ParentReference) {
-	var seen []string
-	if !utils.WaitFor(ctx, interval, timeout, func() bool {
-		route := &gatewayv1.HTTPRoute{}
-		if err := b.IntTest().Client.Get(ctx, types.NamespacedName{Name: routeName, Namespace: namespace}, route); err != nil {
-			return false
-		}
-		seen = seen[:0]
-		for _, parentStatus := range route.Status.Parents {
-			if sameParentRef(parentStatus.ParentRef, parent) {
-				seen = append(seen, fmt.Sprintf("%s/%s/%s", derefKind(parentStatus.ParentRef.Kind), parentStatus.ParentRef.Name, derefSectionName(parentStatus.ParentRef.SectionName)))
-				return false
-			}
-		}
-		return true
-	}) {
-		b.T().Fatalf("route %s/%s publishes a status for a parent it should say nothing about: %v",
-			namespace, routeName, seen)
 	}
 }

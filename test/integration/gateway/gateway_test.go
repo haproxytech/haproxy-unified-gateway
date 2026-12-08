@@ -18,15 +18,9 @@ package gateway
 import (
 	"path"
 	"testing"
-	"time"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"github.com/stretchr/testify/suite"
-)
-
-const (
-	timeout  = time.Second * 10
-	interval = time.Second * 1
 )
 
 // Adding GatewayTestSuite, just to be able to debug directly
@@ -54,7 +48,7 @@ func (s *GatewayTestSuite) Test_Gateway_InvalidRef() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Check Maps
 	mapFileRelativePath := "hug_" + s.IntTest().Namespace + "_gateway_http"
@@ -78,7 +72,7 @@ func (s *GatewayTestSuite) Test_Gateway_InvalidHTTPS() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Check Maps
 	mapFileRelativePath := "hug_" + s.IntTest().Namespace + "_gateway_http"
@@ -102,7 +96,7 @@ func (s *GatewayTestSuite) Test_Gateway_validRef() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Check Maps
 	mapFileRelativePath := "hug_" + s.IntTest().Namespace + "_gateway_http"
@@ -127,7 +121,7 @@ func (s *GatewayTestSuite) Test_Gateway_conflict_at_least_1_listener_ok() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Expected Conditions: Gateway2
 	expectedCondPath = path.Join(expectationsPath, "conditions-gateway2.yaml")
@@ -136,7 +130,7 @@ func (s *GatewayTestSuite) Test_Gateway_conflict_at_least_1_listener_ok() {
 	expectedListenerStatuses = s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName = "gateway2"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// haproxy.cfg Frontends
 	frontendsExpectationsPath := path.Join(expectationsPath, "frontends")
@@ -173,7 +167,7 @@ func (s *GatewayTestSuite) Test_Gateway_conflict_empty_hostname_no_conflict() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 }
 
 func (s *GatewayTestSuite) Test_Gateway_conflict_0_listener_ok() {
@@ -193,7 +187,7 @@ func (s *GatewayTestSuite) Test_Gateway_conflict_0_listener_ok() {
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Expected Conditions: Gateway2
 	expectedCondPath = path.Join(expectationsPath, "conditions-gateway2.yaml")
@@ -202,7 +196,7 @@ func (s *GatewayTestSuite) Test_Gateway_conflict_0_listener_ok() {
 	expectedListenerStatuses = s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName = "gateway2"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// haproxy.cfg Frontends
 	frontendsExpectationsPath := path.Join(expectationsPath, "frontends")

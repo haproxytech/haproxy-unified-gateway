@@ -45,60 +45,21 @@ import (
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
-
-// listenerSetParentNotAccepted is the pair of conditions a ListenerSet publishes when it
-// is attached to a Gateway that is not accepted -- a Gateway whose class has been handed
-// to another controller, or one that failed its own checks.
-func listenerSetParentNotAccepted() []metav1.Condition {
-	return []metav1.Condition{
-		{
-			Type:   string(gatewayv1.ListenerSetConditionAccepted),
-			Status: metav1.ConditionFalse,
-			Reason: string(gatewayv1.ListenerSetReasonParentNotAccepted),
-		},
-		{
-			Type:   string(gatewayv1.ListenerSetConditionProgrammed),
-			Status: metav1.ConditionFalse,
-			// The API names this reason in the Programmed field's documentation and
-			// declares no constant for it, so it is spelled here.
-			Reason: "ParentNotProgrammed",
-		},
-	}
-}
-
-// listenerSetNotAllowed is the pair of conditions a Gateway's refusal publishes. Both
-// carry NotAllowed: the API declares that reason for the Accepted condition, and the
-// conformance suite requires it on Programmed as well.
-func listenerSetNotAllowed() []metav1.Condition {
-	return []metav1.Condition{
-		{
-			Type:   string(gatewayv1.ListenerSetConditionAccepted),
-			Status: metav1.ConditionFalse,
-			Reason: string(gatewayv1.ListenerSetReasonNotAllowed),
-		},
-		{
-			Type:   string(gatewayv1.ListenerSetConditionProgrammed),
-			Status: metav1.ConditionFalse,
-			Reason: string(gatewayv1.ListenerSetReasonNotAllowed),
-		},
-	}
-}
 
 // Test_ParentRef_1_Does_Not_Exist is a parentRef naming a Gateway that is not in the
 // cluster at all. Nothing is published, while the ListenerSet next to it, aimed at the
 // Gateway that does exist, is served.
 func (s *ListenerSetSuite) Test_ParentRef_1_Does_Not_Exist() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-1-does-not-exist")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "16-parentref-does-not-exist")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "ls-control", listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, "ls-control", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectListenerSetReportsNothing(ctx, ns, "ls-silent")
 }
 
@@ -111,7 +72,7 @@ func (s *ListenerSetSuite) Test_ParentRef_1_Does_Not_Exist() {
 // someone else's resource -- but the result is a ListenerSet that reads as accepted and
 // programmed while nothing serves it. Pinned as it is, not as it should be.
 func (s *ListenerSetSuite) Test_ParentRef_2_Parent_Deleted() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-2-parent-deleted")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "17-parentref-deleted")
 	s.CreateFixtures(fixturePath, nil)
 	// The Gateway is left out of the cleanup: this case deletes it itself, and a second
 	// deletion fails on an object that is already gone.
@@ -120,13 +81,12 @@ func (s *ListenerSetSuite) Test_ParentRef_2_Parent_Deleted() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset", "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 
 	// The parent goes away, taking its frontend and its maps with it.
 	s.CleanupFixtures(fixturePath, []string{"gateway.yaml"})
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset", listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 }
 
 // Test_ParentRef_3_Not_Managed is a parentRef naming a Gateway that exists but whose
@@ -134,14 +94,14 @@ func (s *ListenerSetSuite) Test_ParentRef_2_Parent_Deleted() {
 // at our own Gateway, in the same fixture, is served -- which is what tells an
 // unmanaged parent apart from a controller that simply has not reconciled yet.
 func (s *ListenerSetSuite) Test_ParentRef_3_Not_Managed() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-3-not-managed")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "18-parentref-not-managed")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "ls-control", listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, "ls-control", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectListenerSetReportsNothing(ctx, ns, "ls-silent")
 }
 
@@ -153,7 +113,7 @@ func (s *ListenerSetSuite) Test_ParentRef_3_Not_Managed() {
 // GatewayClass's controllerName is immutable, so the only way a Gateway changes hands is
 // the Gateway naming another class. That is what the API allows, and what this follows.
 func (s *ListenerSetSuite) Test_ParentRef_4_Becomes_Managed() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-4-becomes-managed")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "19-parentref-becomes-managed")
 	// The cleanup names each class once, and each Gateway variant once: the two
 	// manifests of a name describe one object.
 	manifests := []string{"gatewayclass.yaml", "gatewayclass-foreign.yaml", "gateway-foreign.yaml", "listenerset.yaml", "route.yaml", "http-echo.yaml"}
@@ -168,8 +128,7 @@ func (s *ListenerSetSuite) Test_ParentRef_4_Becomes_Managed() {
 	// The Gateway starts naming our class. Nothing about the ListenerSet changed.
 	s.CreateFixtures(fixturePath, []string{"gateway-ours.yaml"})
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset", "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "listenerset", "ls-listener", 1)
 }
 
@@ -187,7 +146,7 @@ func (s *ListenerSetSuite) Test_ParentRef_4_Becomes_Managed() {
 // The assertion that matters here is the data plane one: the listener is gone from the
 // port's map. Reading the map is what tells a detached Gateway from one still served.
 func (s *ListenerSetSuite) Test_ParentRef_5_Stops_Being_Managed() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-5-stops-being-managed")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "20-parentref-stops-being-managed")
 	manifests := []string{"gatewayclass.yaml", "gatewayclass-foreign.yaml", "gateway-ours.yaml", "listenerset.yaml", "route.yaml", "http-echo.yaml"}
 	s.CreateFixtures(fixturePath, manifests)
 	defer s.CleanupFixtures(fixturePath, manifests)
@@ -196,8 +155,7 @@ func (s *ListenerSetSuite) Test_ParentRef_5_Stops_Being_Managed() {
 	ns := s.IntTest().Namespace
 
 	// Served by the Gateway while it names our class.
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset", "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectMapEntryMentions("hug_http_31081/listener_exact_match.map", "ls.haproxy",
 		[]string{"foreign-gateway"}, nil)
 
@@ -212,14 +170,14 @@ func (s *ListenerSetSuite) Test_ParentRef_5_Stops_Being_Managed() {
 // None of them is ours to comment on, so none is published, while the control next to
 // them is served. The namespace the API defaults an absent one to is a separate case.
 func (s *ListenerSetSuite) Test_ParentRef_6_Wrong_Shape() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-6-wrong-shape")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "21-parentref-wrong-shape")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "ls-control", listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, "ls-control", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectListenerSetReportsNothing(ctx, ns, "ls-wrong-group")
 	s.ExpectListenerSetReportsNothing(ctx, ns, "ls-wrong-kind")
 	s.ExpectListenerSetReportsNothing(ctx, ns, "ls-other-namespace")
@@ -231,7 +189,7 @@ func (s *ListenerSetSuite) Test_ParentRef_6_Wrong_Shape() {
 // namespace is refused with NotAllowed on both conditions; with All, the same
 // ListenerSet is served.
 func (s *ListenerSetSuite) Test_ParentRef_7_Cross_Namespace() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-7-cross-namespace")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "22-parentref-cross-namespace")
 	inTestNamespace := []string{"gatewayclass.yaml", "listenerset-to-same-policy.yaml", "listenerset-to-all-policy.yaml"}
 	s.CreateFixtures(fixturePath, inTestNamespace)
 	defer s.CleanupFixtures(fixturePath, inTestNamespace)
@@ -245,8 +203,8 @@ func (s *ListenerSetSuite) Test_ParentRef_7_Cross_Namespace() {
 	s.CreateFixturesInNamespace(fixturePath, secretNamespace, inOtherNamespace)
 	defer s.CleanupFixturesInNamespace(fixturePath, secretNamespace, inOtherNamespace)
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset", listenerSetNotAllowed())
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-allowed", listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status-not-allowed.yaml"))
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-allowed", expectationPath(fixturePath, "status-allowed.yaml"))
 }
 
 // Test_ParentRef_8_Same_Namespace is the namespace field being absent, which the API
@@ -254,7 +212,7 @@ func (s *ListenerSetSuite) Test_ParentRef_7_Cross_Namespace() {
 // that same namespace explicitly -- is asserted on the ListenerSet built in Go below,
 // because the namespace is derived per run and fixtures cannot carry it.
 func (s *ListenerSetSuite) Test_ParentRef_8_Same_Namespace() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-8-same-namespace")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "23-parentref-same-namespace")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
@@ -262,8 +220,7 @@ func (s *ListenerSetSuite) Test_ParentRef_8_Same_Namespace() {
 	ns := s.IntTest().Namespace
 
 	// The absent namespace: attached, since it means the ListenerSet's own.
-	s.ExpectListenerSetConditions(ctx, ns, "ls-empty-namespace", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "ls-empty-namespace", "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "ls-empty-namespace", expectationPath(fixturePath, "status.yaml"))
 
 	// The same namespace, named: same behaviour, built here for the reason above.
 	named := &gatewayv1.ListenerSet{
@@ -289,7 +246,7 @@ func (s *ListenerSetSuite) Test_ParentRef_8_Same_Namespace() {
 		_ = utils.DeleteRuntimeObject(ctx, s.IntTest().Client, named, false)
 	}()
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-named-namespace", listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-named-namespace", expectationPath(fixturePath, "status.yaml"))
 }
 
 // Test_AllowedListeners_9_Not_Allowed is a Gateway that says nothing about
@@ -297,14 +254,14 @@ func (s *ListenerSetSuite) Test_ParentRef_8_Same_Namespace() {
 // ListenerSets is not extensible by anyone who can create one in its namespace, and the
 // refusal is published rather than silent.
 func (s *ListenerSetSuite) Test_AllowedListeners_9_Not_Allowed() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "allowed-listeners-9-not-allowed")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "24-allowed-listeners-not-allowed")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset", listenerSetNotAllowed())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 }
 
 // Test_AllowedListeners_10_Same is From: Same on both sides of the boundary: the
@@ -312,7 +269,7 @@ func (s *ListenerSetSuite) Test_AllowedListeners_9_Not_Allowed() {
 // namespace -- pointing at a Gateway that does allow ListenerSets, just not from there --
 // is refused.
 func (s *ListenerSetSuite) Test_AllowedListeners_10_Same() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "allowed-listeners-10-same")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "25-allowed-listeners-same")
 	inTestNamespace := []string{"gatewayclass.yaml", "gateway-same.yaml", "listenerset-same-namespace.yaml", "listenerset-other-namespace.yaml"}
 	s.CreateFixtures(fixturePath, inTestNamespace)
 	defer s.CleanupFixtures(fixturePath, inTestNamespace)
@@ -326,14 +283,10 @@ func (s *ListenerSetSuite) Test_AllowedListeners_10_Same() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-same-namespace", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset-same-namespace", "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-same-namespace", expectationPath(fixturePath, "status-same.yaml"))
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-other-namespace", listenerSetNotAllowed())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-other-namespace", expectationPath(fixturePath, "status-other.yaml"))
 }
-
-//go:fix inline
-func ptrTo[T any](v T) *T { return new(v) }
 
 // Test_DisallowedKind_Through_A_ListenerSet is an HTTPRoute naming a ListenerSet whose
 // listener can only serve TLSRoutes: the refusal has to come from the contributed
@@ -346,7 +299,7 @@ func ptrTo[T any](v T) *T { return new(v) }
 // distinct path in the controller: the attachable listeners come from
 // ContributedListeners, and the resource a refused route names is the ListenerSet.
 func (s *ListenerSetSuite) Test_DisallowedKind_Through_A_ListenerSet() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "httproute-disallowed-kind-via-listener-set")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "26-disallowed-kind-via-listener-set")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
@@ -355,20 +308,10 @@ func (s *ListenerSetSuite) Test_DisallowedKind_Through_A_ListenerSet() {
 
 	// The ListenerSet itself is fine: its listener is served, and it is the route that
 	// has no business there.
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-tls-only", listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-tls-only", expectationPath(fixturePath, "status.yaml"))
 
-	s.ExpectRouteParentHasCondition(ctx, ns, "route-wrong-kind", gatewayv1.ParentReference{
-		Group:       ptrTo(gatewayv1.Group(gatewayv1.GroupName)),
-		Kind:        ptrTo(gatewayv1.Kind("ListenerSet")),
-		Name:        "listenerset-tls-only",
-		SectionName: ptrTo(gatewayv1.SectionName("ls-tls-listener")),
-	}, metav1.Condition{
-		Type:   string(gatewayv1.RouteConditionAccepted),
-		Status: metav1.ConditionFalse,
-		// NotAllowedByListeners and not NoMatchingParent: the parentRef did select a
-		// listener, and what failed is that listener's permission to serve this kind.
-		Reason: string(gatewayv1.RouteReasonNotAllowedByListeners),
-	})
+	s.ExpectRouteConditionsUpdated(ctx, ns, "route-wrong-kind",
+		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
 }
 
 // Test_IncompatibleKinds_Make_The_ListenerSet_Unservable is the aggregate reading of a
@@ -380,7 +323,7 @@ func (s *ListenerSetSuite) Test_DisallowedKind_Through_A_ListenerSet() {
 // stops there. What a tenant reads is the ListenerSet's own roll-up, and it is the one
 // that decides between "this listener has a problem" and "this ListenerSet is unusable".
 func (s *ListenerSetSuite) Test_IncompatibleKinds_Make_The_ListenerSet_Unservable() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "listener-set-listener-incompatible-kinds")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "27-incompatible-kinds-listener-set")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
@@ -389,16 +332,9 @@ func (s *ListenerSetSuite) Test_IncompatibleKinds_Make_The_ListenerSet_Unservabl
 	lsetName := "listenerset-incompatible-kinds"
 
 	// The kinds declared are the ones this protocol cannot serve, so none survives:
-	// the entry is reported InvalidRouteKinds, and its other conditions are the
-	// implementation's to render -- hence the presence assertion.
-	s.ExpectListenerSetEntryHasCondition(ctx, ns, lsetName, "ls-listener", metav1.Condition{
-		Type:   string(gatewayv1.ListenerEntryConditionResolvedRefs),
-		Status: metav1.ConditionFalse,
-		Reason: string(gatewayv1.ListenerEntryReasonInvalidRouteKinds),
-	})
-
-	// With no valid entry left, the ListenerSet is not accepted and not programmed.
-	s.ExpectListenerSetConditions(ctx, ns, lsetName, listenerSetNotServable())
+	// the entry is reported InvalidRouteKinds, and the whole condition set is
+	// asserted.
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status.yaml"))
 }
 
 // Test_Route_Naming_A_Refused_ListenerSet is the route side of a refusal the
@@ -410,7 +346,7 @@ func (s *ListenerSetSuite) Test_IncompatibleKinds_Make_The_ListenerSet_Unservabl
 // refused with NoMatchingParent -- the same answer a deleted parent gets, and not an
 // entry with no conditions.
 func (s *ListenerSetSuite) Test_Route_Naming_A_Refused_ListenerSet() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "route-refused-listener-set")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "28-route-refused-listener-set")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
@@ -418,21 +354,13 @@ func (s *ListenerSetSuite) Test_Route_Naming_A_Refused_ListenerSet() {
 	ns := s.IntTest().Namespace
 
 	// The ListenerSet says why it contributes nothing.
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-refused", listenerSetNotAllowed())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-refused", expectationPath(fixturePath, "status.yaml"))
 
-	// The witness: the parent naming the Gateway is accepted.
-	s.ExpectRouteParentHasCondition(ctx, ns, "route-two-parents", gatewayParentRef("gateway-listener"), metav1.Condition{
-		Type:   string(gatewayv1.RouteConditionAccepted),
-		Status: metav1.ConditionTrue,
-		Reason: string(gatewayv1.RouteReasonAccepted),
-	})
-
-	// And the refusal, blamed on the ListenerSet.
-	s.ExpectRouteParentHasCondition(ctx, ns, "route-two-parents", listenerSetParentRef("listenerset-refused", "ls-listener"), metav1.Condition{
-		Type:   string(gatewayv1.RouteConditionAccepted),
-		Status: metav1.ConditionFalse,
-		Reason: string(gatewayv1.RouteReasonNoMatchingParent),
-	})
+	// Both parents are published: the one naming the Gateway is accepted, the one
+	// naming the refused ListenerSet is not. The whole status is compared, so an
+	// extra or missing parent fails as much as a wrong condition.
+	s.ExpectRouteConditionsUpdated(ctx, ns, "route-two-parents",
+		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
 }
 
 // Test_Route_Naming_An_Absent_ListenerSet is the other refusal, and this one owes
@@ -442,38 +370,18 @@ func (s *ListenerSetSuite) Test_Route_Naming_A_Refused_ListenerSet() {
 // Silence is only meaningful next to something published, so the route again carries a
 // parent naming the Gateway, waited for first.
 func (s *ListenerSetSuite) Test_Route_Naming_An_Absent_ListenerSet() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "route-absent-listener-set")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "29-route-absent-listener-set")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
 
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectRouteParentHasCondition(ctx, ns, "route-two-parents", gatewayParentRef("gateway-listener"), metav1.Condition{
-		Type:   string(gatewayv1.RouteConditionAccepted),
-		Status: metav1.ConditionTrue,
-		Reason: string(gatewayv1.RouteReasonAccepted),
-	})
-
-	s.ExpectRouteHasNoParent(ctx, ns, "route-two-parents", listenerSetParentRef("listenerset-absent", "ls-listener"))
-}
-
-// gatewayParentRef names one of the Gateway's own listeners.
-func gatewayParentRef(sectionName string) gatewayv1.ParentReference {
-	return gatewayv1.ParentReference{
-		Name:        "hug-gateway",
-		SectionName: new(gatewayv1.SectionName(sectionName)),
-	}
-}
-
-// listenerSetParentRef names an entry a ListenerSet contributes.
-func listenerSetParentRef(name, sectionName string) gatewayv1.ParentReference {
-	return gatewayv1.ParentReference{
-		Group:       ptrTo(gatewayv1.Group(gatewayv1.GroupName)),
-		Kind:        ptrTo(gatewayv1.Kind("ListenerSet")),
-		Name:        gatewayv1.ObjectName(name),
-		SectionName: new(gatewayv1.SectionName(sectionName)),
-	}
+	// Only the Gateway parent is published; the whole status is compared, so the
+	// absent ListenerSet parent has to stay absent rather than merely not be
+	// checked.
+	s.ExpectRouteConditionsUpdated(ctx, ns, "route-two-parents",
+		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
 }
 
 // Test_ParentRef_Class_Handed_Over is the one way a GatewayClass changes hands: not by
@@ -484,7 +392,7 @@ func listenerSetParentRef(name, sectionName string) gatewayv1.ParentReference {
 // It is what the earlier attempt at this scenario missed, and it is the most telling
 // form of it: nothing in the test's own objects changes between the two halves.
 func (s *ListenerSetSuite) Test_ParentRef_Class_Handed_Over() {
-	fixturePath := path.Join(utils.GetCRDFixturePath(), "parentref-class-handed-over")
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "30-parentref-class-handed-over")
 	// The two manifests of the class name it once each: applying the directory whole would
 	// try to repoint a GatewayClass at this controller before the case has deleted it, and
 	// its controllerName is immutable.
@@ -497,8 +405,7 @@ func (s *ListenerSetSuite) Test_ParentRef_Class_Handed_Over() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset", "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectMapEntryMentions("hug_http_31081/listener_exact_match.map", "ls.haproxy",
 		[]string{"hug-gateway"}, nil)
 
@@ -516,5 +423,5 @@ func (s *ListenerSetSuite) Test_ParentRef_Class_Handed_Over() {
 	// Gateway whose class is gone, so the Gateway is not accepted and the ListenerSet
 	// echoes that: ParentNotAccepted is the only thing it can truthfully say, and saying
 	// it is what tells its reader the parent can no longer be trusted.
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset", listenerSetParentNotAccepted())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status-taken.yaml"))
 }
