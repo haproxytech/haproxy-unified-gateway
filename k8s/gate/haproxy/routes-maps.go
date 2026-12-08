@@ -16,6 +16,7 @@ package haproxy
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -607,7 +608,7 @@ func (b *RouteMgrImpl) runtimeMapSync() error {
 				// if routeValue is empty, delete the entry
 				if routeValue == "" {
 					b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Deleting map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
-					err := runtimeClient.DeleteMapEntry(mapID, key)
+					err := rawMapCommand(runtimeClient.ExecuteRaw, "del map "+mapID+" "+key)
 					if err != nil {
 						metrics.MapStorageOperations.WithLabelValues("runtime_delete", "error").Inc()
 						b.topManager.logger.LogAttrs(
@@ -631,10 +632,11 @@ func (b *RouteMgrImpl) runtimeMapSync() error {
 				// else update the entry
 				b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Set map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
 
-				err := runtimeClient.SetMapEntry(mapID, key, escapeValueForRuntime(routeValue))
+				value := escapeValueForRuntime(routeValue)
+				err := rawMapCommand(runtimeClient.ExecuteRaw, "set map "+mapID+" "+key+" "+value)
 				if err != nil {
 					if strings.Contains(err.Error(), "entry not found") {
-						err = runtimeClient.AddMapEntry(mapID, key, escapeValueForRuntime(routeValue))
+						err = rawMapCommand(runtimeClient.ExecuteRaw, "add map "+mapID+" "+key+" "+value)
 					}
 					if err != nil {
 						metrics.MapStorageOperations.WithLabelValues("runtime_set", "error").Inc()
@@ -693,4 +695,35 @@ func escapeSlashForRuntime(key string) string {
 func escapeValueForRuntime(value string) string {
 	escaped := strings.ReplaceAll(value, `\`, `\\`)
 	return strings.ReplaceAll(escaped, `;`, `\;`)
+}
+
+// rawExecutor runs one runtime CLI command and returns its raw response.
+type rawExecutor func(command string) (string, error)
+
+// rawMapCommand sends one map command through the runtime API's raw path and
+// reads HAProxy's answer the way client-native's Execute does: error replies
+// carry a leading "[N]:" severity code, which client-native's own socket
+// framing asks for, so the raw and the guarded path see the same replies.
+//
+// The raw path is deliberate. client-native's Execute rejects every command
+// containing ';' -- an anti-injection guard that also rejects the ESCAPED
+// '\;' escapeValueForRuntime writes into the map values of conditional
+// routes -- so a conditional value could never be pushed at runtime and only
+// landed through the reload the failure triggered. The escaping already
+// provides the guarantee the guard aims at, ';' and '\' neutralized,
+// whitespace rejected by maps.IsUnsafeEntry, and every part of the command
+// is HUG-generated. Revert to DeleteMapEntry/SetMapEntry/AddMapEntry when
+// client-native accepts escaped semicolons.
+func rawMapCommand(exec rawExecutor, command string) error {
+	out, err := exec(command)
+	if err != nil {
+		return fmt.Errorf("%w [%s]", err, command)
+	}
+	if len(out) > 4 {
+		switch out[0:4] {
+		case "[3]:", "[2]:", "[1]:", "[0]:":
+			return fmt.Errorf("[%c] %s [%s]", out[1], out[4:], command)
+		}
+	}
+	return nil
 }
