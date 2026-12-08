@@ -1,3 +1,4 @@
+# HAProxy frontend as read from the runtime API (not a Kubernetes status).
 acl_list:
 - acl_name: route_is_json
   criterion: var(txn.route),bytes(0,1)

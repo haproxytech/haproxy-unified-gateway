@@ -1,0 +1,6 @@
+# Certificates of a frontend's crt-list, as HAProxy was given them (not a Kubernetes status).
+crtlists:
+- file: hug_https_31444.list
+  certificates:
+  - certs/e2e-tests-listenerset/of/hug_e2e-tests-listenerset_offload.pem
+  - certs/other/ls/hug_other_ls-grant-cert.pem

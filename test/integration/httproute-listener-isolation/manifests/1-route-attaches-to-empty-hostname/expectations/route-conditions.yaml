@@ -1,3 +1,4 @@
+# HTTPRoute.status.parents, as published by the controller.
 parents:
 - conditions:
   - message: Route Accepted

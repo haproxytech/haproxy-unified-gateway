@@ -19,10 +19,8 @@ import (
 	"path"
 	"testing"
 
-	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 )
 
@@ -46,32 +44,13 @@ func (s *GatewayTLSMultipleSuite) Test_Gateway_TLS_multiple_same_namespace_ok() 
 	expectedListenerStatuses := s.YamlToListenerStatuses(expectedListenerStatusesPath)
 
 	gwName := "gateway"
-	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
+	s.ExpectGatewayStatus(s.IntTest().Ctx, s.IntTest().Namespace, gwName, expectedConditions, expectedListenerStatuses)
 
 	// Check certificates
-	expectedCerts := []*models.SslCertificate{
-		{
-			StorageName: path.Join(s.IntTest().HaproxyCfgDir, "certs", s.IntTest().Namespace, "of/hug_e2e-tests-gateway-tls-multiple_offload.pem"),
-			Subject:     "/CN=offload.haproxy",
-		},
-		{
-			StorageName: path.Join(s.IntTest().HaproxyCfgDir, "certs", s.IntTest().Namespace, "of/hug_e2e-tests-gateway-tls-multiple_offload2.pem"),
-			Subject:     "/CN=offload2.haproxy",
-		},
-	}
-	s.ExpectCertificates(s.IntTest().Ctx, expectedCerts)
+	s.ExpectCertificates(s.IntTest().Ctx, s.YamlToCertificates(path.Join(expectationsPath, "certificates.yaml")))
 
 	// Check crt-list
-	expectedCrtLists := map[futils.FilePath][]string{ // map[crt-list .File]
-		{
-			Dir:      path.Join(s.IntTest().HaproxyCfgDir, "certlists"),
-			FileName: "/hug_https_8443.list",
-		}: {
-			path.Join(s.IntTest().HaproxyCfgDir, "certs", s.IntTest().Namespace, "of", "hug_e2e-tests-gateway-tls-multiple_offload.pem"),
-			path.Join(s.IntTest().HaproxyCfgDir, "certs", s.IntTest().Namespace, "of", "hug_e2e-tests-gateway-tls-multiple_offload2.pem"),
-		},
-	}
-	s.ExpectCrtLists(s.IntTest().Ctx, expectedCrtLists)
+	s.ExpectCrtLists(s.IntTest().Ctx, s.YamlToCrtLists(path.Join(expectationsPath, "crtlists.yaml")))
 
 	frontendsExpectationsPath := path.Join(expectationsPath, "frontends")
 	expectedFrontends := []string{"hug_http_8080", "hug_https_8443"}

@@ -1,3 +1,4 @@
+# GatewayClass.status.conditions, as published by the controller.
 - message: 'invalid parametersRef: spec.parametersRef.namespace: Required value:
     namespace is required'
   reason: InvalidParameters
