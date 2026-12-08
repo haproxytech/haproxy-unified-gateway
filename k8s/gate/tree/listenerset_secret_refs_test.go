@@ -76,6 +76,47 @@ func TestAllReferencedByAnyOf(t *testing.T) {
 	})
 }
 
+// newTestReferenceManager builds a store whose Secret index is readable, with the
+// GVK extraction the reference manager uses to tag each owner.
+func newTestReferenceManager(t *testing.T, allowedFrom *gatewayv1.FromNamespaces) (*ReferenceManager, *contributionFixture) {
+	t.Helper()
+	f := newContributionFixture(t, allowedFrom)
+	f.store.ReferencedObjects = &ReferencedObjects{
+		ReferencedSecrets:         references.NewReferencedBy[listenerKey]("secret"),
+		PreviousReferencedSecrets: references.NewReferencedBy[listenerKey]("secret"),
+	}
+	f.store.ExtractGVK = func(obj client.Object) schema.GroupVersionKind {
+		switch obj.(type) {
+		case *gatewayv1.ListenerSet:
+			return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "ListenerSet"}
+		default:
+			return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "Gateway"}
+		}
+	}
+	return &ReferenceManager{ControllerStore: f.store}, f
+}
+
+// withTLSEntry replaces the ListenerSet's entries with a single HTTPS one
+// referencing certSecretName, optionally in another namespace.
+func withTLSEntry(f *contributionFixture, lsNamespace, lsName, certSecretName string, certNamespace *string) {
+	lsKey := types.NamespacedName{Namespace: lsNamespace, Name: lsName}
+	k8sLs := f.store.ClusterStore.ListenerSets[lsKey]
+	mode := gatewayv1.TLSModeTerminate
+	certRef := gatewayv1.SecretObjectReference{Name: gatewayv1.ObjectName(certSecretName)}
+	if certNamespace != nil {
+		certRef.Namespace = (*gatewayv1.Namespace)(certNamespace)
+	}
+	k8sLs.Spec.Listeners = []gatewayv1.ListenerEntry{{
+		Name:     "https",
+		Port:     443,
+		Protocol: gatewayv1.HTTPSProtocolType,
+		TLS: &gatewayv1.ListenerTLSConfig{
+			Mode:            &mode,
+			CertificateRefs: []gatewayv1.SecretObjectReference{certRef},
+		},
+	}}
+}
+
 // The Secret index is what makes a certificate reach the data plane and what a
 // Secret event is resolved through, so a contributed entry missing from it serves no
 // TLS -- and a refused ListenerSet present in it would have its Secret written to
@@ -83,47 +124,8 @@ func TestAllReferencedByAnyOf(t *testing.T) {
 func TestAddListenerSetSecretRefs(t *testing.T) {
 	from := gatewayv1.NamespacesFromAll
 
-	newManager := func(t *testing.T, allowedFrom *gatewayv1.FromNamespaces) (*ReferenceManager, *contributionFixture) {
-		t.Helper()
-		f := newContributionFixture(t, allowedFrom)
-		f.store.ReferencedObjects = &ReferencedObjects{
-			ReferencedSecrets:         references.NewReferencedBy[listenerKey]("secret"),
-			PreviousReferencedSecrets: references.NewReferencedBy[listenerKey]("secret"),
-		}
-		f.store.ExtractGVK = func(obj client.Object) schema.GroupVersionKind {
-			switch obj.(type) {
-			case *gatewayv1.ListenerSet:
-				return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "ListenerSet"}
-			default:
-				return schema.GroupVersionKind{Group: gatewayv1.GroupName, Version: "v1", Kind: "Gateway"}
-			}
-		}
-		return &ReferenceManager{ControllerStore: f.store}, f
-	}
-
-	// withTLSEntry replaces the ListenerSet's entries with a single HTTPS one
-	// referencing certSecretName, optionally in another namespace.
-	withTLSEntry := func(f *contributionFixture, lsNamespace, lsName, certSecretName string, certNamespace *string) {
-		lsKey := types.NamespacedName{Namespace: lsNamespace, Name: lsName}
-		k8sLs := f.store.ClusterStore.ListenerSets[lsKey]
-		mode := gatewayv1.TLSModeTerminate
-		certRef := gatewayv1.SecretObjectReference{Name: gatewayv1.ObjectName(certSecretName)}
-		if certNamespace != nil {
-			certRef.Namespace = (*gatewayv1.Namespace)(certNamespace)
-		}
-		k8sLs.Spec.Listeners = []gatewayv1.ListenerEntry{{
-			Name:     "https",
-			Port:     443,
-			Protocol: gatewayv1.HTTPSProtocolType,
-			TLS: &gatewayv1.ListenerTLSConfig{
-				Mode:            &mode,
-				CertificateRefs: []gatewayv1.SecretObjectReference{certRef},
-			},
-		}}
-	}
-
 	t.Run("an allowed entry's certificateRef is indexed under the ListenerSet kind", func(t *testing.T) {
-		rm, f := newManager(t, &from)
+		rm, f := newTestReferenceManager(t, &from)
 		f.addListenerSet("tenant", "ls", metav1.Now().Time, "placeholder")
 		withTLSEntry(f, "tenant", "ls", "tls", nil)
 
@@ -143,7 +145,7 @@ func TestAddListenerSetSecretRefs(t *testing.T) {
 	})
 
 	t.Run("it is not indexed under the Gateway kind", func(t *testing.T) {
-		rm, f := newManager(t, &from)
+		rm, f := newTestReferenceManager(t, &from)
 		f.addListenerSet("tenant", "ls", metav1.Now().Time, "placeholder")
 		withTLSEntry(f, "tenant", "ls", "tls", nil)
 
@@ -157,7 +159,7 @@ func TestAddListenerSetSecretRefs(t *testing.T) {
 	})
 
 	t.Run("a refused ListenerSet's secret is not indexed", func(t *testing.T) {
-		rm, f := newManager(t, nil) // no allowedListeners: the default is None
+		rm, f := newTestReferenceManager(t, nil) // no allowedListeners: the default is None
 		f.addListenerSet("tenant", "ls", metav1.Now().Time, "placeholder")
 		withTLSEntry(f, "tenant", "ls", "tls", nil)
 
@@ -168,7 +170,7 @@ func TestAddListenerSetSecretRefs(t *testing.T) {
 	})
 
 	t.Run("an entry without TLS indexes nothing", func(t *testing.T) {
-		rm, f := newManager(t, &from)
+		rm, f := newTestReferenceManager(t, &from)
 		f.addListenerSet("tenant", "ls", metav1.Now().Time, "http")
 
 		rm.addListenerSetSecretRefs()
@@ -177,7 +179,7 @@ func TestAddListenerSetSecretRefs(t *testing.T) {
 	})
 
 	t.Run("an explicit certificateRef namespace is honoured", func(t *testing.T) {
-		rm, f := newManager(t, &from)
+		rm, f := newTestReferenceManager(t, &from)
 		f.addListenerSet("tenant", "ls", metav1.Now().Time, "placeholder")
 		certNamespace := "certs"
 		withTLSEntry(f, "tenant", "ls", "tls", &certNamespace)
@@ -229,4 +231,40 @@ func TestUpdateRefencesGateCoversListenerSets(t *testing.T) {
 		assert.NotContains(t, rm.ReferencedObjects.ReferencedSecrets.Owner, secretKey,
 			"the rebuild ran: the Gateway is in the store but carries no certificateRef, so the stale entry is gone")
 	})
+}
+
+// A GatewayClass that becomes visible after the ListenerSet was first processed
+// makes that ListenerSet attachable, so a cycle carrying only the class update has
+// to rebuild the index and pick its certificateRefs up.
+func TestUpdateRefencesRebuildsWhenGatewayClassAppears(t *testing.T) {
+	from := gatewayv1.NamespacesFromAll
+	rm, f := newTestReferenceManager(t, &from)
+	f.addListenerSet("tenant", "ls", metav1.Now().Time, "placeholder")
+	withTLSEntry(f, "tenant", "ls", "tls", nil)
+
+	secretKey := client.ObjectKey{Namespace: "tenant", Name: "tls"}
+	classKey := types.NamespacedName{Name: "hug"}
+
+	// The ListenerSet is processed before its GatewayClass exists anywhere: the
+	// attachment is not allowed yet, so the certificateRef is not indexed.
+	delete(f.store.ClusterStore.GatewayClasses, classKey)
+	delete(f.store.GateTree.GatewayClasses, classKey)
+	rm.UpdateRefences()
+	assert.NotContains(t, rm.ReferencedObjects.ReferencedSecrets.Owner, secretKey)
+
+	// A later cycle carries the GatewayClass update only. The class makes the
+	// ListenerSet attachable, so the index has to be rebuilt from it.
+	gwc := &gatewayv1.GatewayClass{
+		Name: "hug",
+		Spec: gatewayv1.GatewayClassSpec{ControllerName: fixtureControllerName},
+	}
+	f.store.ClusterStore.GatewayClasses[classKey] = gwc
+	f.store.ClusterStore.Updates.GatewayClasses[classKey] = store.Update[*gatewayv1.GatewayClass]{
+		Status:    store.StatusUpserted,
+		NewObject: gwc,
+	}
+	rm.UpdateRefences()
+
+	assert.Contains(t, rm.ReferencedObjects.ReferencedSecrets.Owner, secretKey,
+		"the class makes the ListenerSet attachable, so its certificateRef must be indexed")
 }

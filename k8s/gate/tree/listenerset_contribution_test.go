@@ -50,6 +50,9 @@ func newContributionFixture(t *testing.T, allowedFrom *gatewayv1.FromNamespaces)
 	return newContributionFixtureWithPolicy(t, allowed)
 }
 
+// fixtureControllerName is the controller the fixture's GatewayClass belongs to.
+const fixtureControllerName = "gate.haproxy.org/hug"
+
 // newContributionFixtureWithPolicy builds the same fixture for the policies an
 // AllowedListeners alone cannot express, a namespace Selector in particular.
 func newContributionFixtureWithPolicy(t *testing.T, allowed *gatewayv1.AllowedListeners) *contributionFixture {
@@ -61,10 +64,16 @@ func newContributionFixtureWithPolicy(t *testing.T, allowed *gatewayv1.AllowedLi
 		Spec: gatewayv1.GatewaySpec{GatewayClassName: "hug", AllowedListeners: allowed},
 	}
 
+	// The attachment predicate reads the class from the cluster store plus the
+	// controller name, because the reference rebuild runs before the class builder.
 	controllerStore := &ControllerStore{
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ControllerName: fixtureControllerName,
 		ClusterStore: &store.ClusterStore{
-			Gateways:     map[types.NamespacedName]*gatewayv1.Gateway{gwKey: gw},
+			Gateways: map[types.NamespacedName]*gatewayv1.Gateway{gwKey: gw},
+			GatewayClasses: map[types.NamespacedName]*gatewayv1.GatewayClass{
+				{Name: "hug"}: {Spec: gatewayv1.GatewayClassSpec{ControllerName: fixtureControllerName}},
+			},
 			ListenerSets: map[types.NamespacedName]*gatewayv1.ListenerSet{},
 			Namespaces:   map[types.NamespacedName]*v1.Namespace{},
 			Updates:      store.NewClusterUpdates(),

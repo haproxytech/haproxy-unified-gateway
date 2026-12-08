@@ -50,7 +50,15 @@ func (rm *ReferenceManager) UpdateRefences() {
 	// certificateRefs of their own, so a cycle triggered by a ListenerSet alone has
 	// an index to rebuild. Without this the entry's Secret would only be indexed the
 	// next time something happened to touch a Gateway.
-	if len(rm.ClusterStore.Updates.Gateways) == 0 && len(rm.ClusterStore.Updates.ListenerSets) == 0 {
+	//
+	// The attachment predicate reads the GatewayClass and Namespace stores too: a
+	// ListenerSet first seen before its class or a policy-relevant Namespace is in the
+	// tree is not indexed, and only a rebuild in the cycle that makes it attachable
+	// gives its certificateRefs a chance to be indexed.
+	if len(rm.ClusterStore.Updates.Gateways) == 0 &&
+		len(rm.ClusterStore.Updates.ListenerSets) == 0 &&
+		len(rm.ClusterStore.Updates.GatewayClasses) == 0 &&
+		len(rm.ClusterStore.Updates.Namespaces) == 0 {
 		return
 	}
 
@@ -94,7 +102,7 @@ func (rm *ReferenceManager) addListenerSetSecretRefs() {
 		if listenerSet == nil {
 			continue
 		}
-		if rm.ControllerStore.attachmentOfListenerSet(listenerSet) != attachmentAllowed {
+		if rm.ControllerStore.attachmentOfListenerSetForRefs(listenerSet) != attachmentAllowed {
 			continue
 		}
 		gwKey, _ := parentGatewayKey(listenerSet)

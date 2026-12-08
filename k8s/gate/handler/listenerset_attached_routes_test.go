@@ -52,6 +52,11 @@ func TestListenerSetAttachedRoutesFollowRouteOnlyChanges(t *testing.T) {
 	}
 	classKey := client.ObjectKey{Name: "hug"}
 	cs.GateTree.GatewayClasses[classKey] = &tree.GatewayClass{Valid: true, Managed: true}
+	// The reference rebuild's attachment predicate reads the class from the cluster
+	// store: the cycle it runs in can precede the class builder.
+	cs.ClusterStore.GatewayClasses = map[client.ObjectKey]*gatewayv1.GatewayClass{
+		classKey: {Spec: gatewayv1.GatewayClassSpec{ControllerName: "controller"}},
+	}
 	gwKey := client.ObjectKey{Namespace: "tenant", Name: "gw"}
 	gw := &gatewayv1.Gateway{
 		Namespace: gwKey.Namespace, Name: gwKey.Name, Generation: 1,
