@@ -181,3 +181,45 @@ func TestFindRoute_MultiCandidate(t *testing.T) {
 		})
 	}
 }
+
+// TestFindRoute_MultiListenerFallback covers the merged-frontend case: the
+// native rules concatenate the whole comma-joined listener candidate list
+// into their lookup keys, so both LR vars arrive empty and find_route must
+// resolve the listener candidates itself — one exact and one longest-wildcard
+// listener-route lookup per candidate — and feed the union into the same
+// scoring. Single-listener frontends never take this path.
+func TestFindRoute_MultiListenerFallback(t *testing.T) {
+	h := harness.New(t, "haproxy.cfg")
+	raw, err := os.ReadFile("testcases/multi_listener.map")
+	if err != nil {
+		t.Fatalf("read testcases/multi_listener.map: %v", err)
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 5 {
+			t.Fatalf("malformed line in testcases/multi_listener.map (want 5 fields): %q", line)
+		}
+		name, urlPath, host, listeners, want := f[0], f[1], f[2], f[3], f[4]
+		if want == "-" {
+			want = ""
+		}
+		t.Run(name, func(t *testing.T) {
+			_, body := h.Get(t, urlPath, "Host", host, "X-Listeners", listeners)
+			if got := parseRoute(body); got != want {
+				t.Errorf("path=%s host=%s listeners=%s\n got route=%q\nwant route=%q\nbody: %s",
+					urlPath, host, listeners, got, want, body)
+			}
+		})
+	}
+
+	// With the LR vars set, the native resolution wins: the fallback must
+	// not override it.
+	_, body := h.Get(t, "/exact", "Host", "foo.example.com", "X-Listeners", "l1,l2", "X-LR-Exact", "lr2")
+	if got := parseRoute(body); got != "be_exact_r2" {
+		t.Errorf("native LR var must take precedence: got route=%q want be_exact_r2\nbody: %s", got, body)
+	}
+}

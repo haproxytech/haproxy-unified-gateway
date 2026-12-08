@@ -1,0 +1,19 @@
+# Test cases for TestFindRoute_MultiListenerFallback.
+# Fields: name  path  host  listeners  want
+# listeners is the comma-joined candidate list the native rules would have
+# resolved for the host (X-Listeners); LR vars stay empty, as they do on a
+# merged frontend where the native lookup keys embed the whole list.
+# "-" in want means no route expected.
+
+# both listeners claim the host exactly; union order keeps the first listener's
+# candidate, and the path tie leaves that order to decide
+both_listeners_exact_union_first_wins  /exact  foo.example.com  l1,l2  be_exact_r1
+# l1 carries a specific *.example.com entry: the longest wildcard suffix must
+# beat its own catch-all and hand the request to lr2
+longest_wildcard_suffix_beats_catchall  /special/x  a.example.com  l1  be_r2_special
+# host outside l1's specific wildcard: the catch-all hands it to lr1
+catchall_falls_back  /api/x  other.org  l1  be_r1_api
+# second listener's catch-all resolves its own route
+second_listener_route  /special/foo  bar.org  l2  be_r2_special
+# a listener with no listener-route entries claims nothing
+listener_without_entries_404s  /anything  bar.org  l3  -

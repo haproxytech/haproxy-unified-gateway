@@ -611,7 +611,47 @@ local function find_route(txn, maps_dir)
     local lr_wild  = txn.f:var("txn.selected_listener_route_wildcard") or ""
     local path     = txn.f:var("txn.path") or ""
 
-    if lr_exact == "" and lr_wild == "" then return end
+    -- Merged frontends: several listeners claim the same port and hostname,
+    -- so the listener map returns a comma-joined candidate list, and the
+    -- native rules embed that whole list in their lookup keys -- no
+    -- single-listener map entry can match, and both vars arrive empty.
+    -- Resolve the candidates here: one exact and one longest-wildcard
+    -- listener-route lookup per candidate. Everything is served from the
+    -- same TTL-cached patref indexes as the path maps, so the cost is a
+    -- handful of hash lookups per candidate; single-listener frontends
+    -- never take this branch, the native rules already resolved them.
+    if lr_exact == "" and lr_wild == "" then
+        local listeners = txn.f:var("txn.selected_listener_name") or ""
+        if listeners == "" then return end
+        local host         = txn.f:var("txn.host") or ""
+        local hostreversed = txn.f:var("txn.hostreversed") or ""
+        local now = now_s()
+        local idx_exact = index_for(maps_dir .. "/listener_route_exact_match.map", now)
+        local idx_wild  = index_for(maps_dir .. "/listener_route_wildcard_match.map", now)
+        if idx_exact == nil and idx_wild == nil then return end
+        for _, l in ipairs(core.tokenize(listeners, ",", true)) do
+            if idx_exact ~= nil then
+                local v = idx_exact.values[l .. "/" .. host]
+                if v ~= nil and v ~= "" then
+                    lr_exact = lr_exact == "" and v or lr_exact .. "," .. v
+                end
+            end
+            -- Longest wildcard suffix, mirroring map_beg: probe key
+            -- prefixes from the full "<listener>/.<reversed host>" down to
+            -- the listener's shortest possible key, "<listener>/.".
+            if idx_wild ~= nil then
+                local probe = l .. "/" .. hostreversed
+                for len = #probe, #l + 2, -1 do
+                    local v = idx_wild.values[probe:sub(1, len)]
+                    if v ~= nil and v ~= "" then
+                        lr_wild = lr_wild == "" and v or lr_wild .. "," .. v
+                        break
+                    end
+                end
+            end
+        end
+        if lr_exact == "" and lr_wild == "" then return end
+    end
 
     local files = {
         exact  = maps_dir .. "/path_exact.map",
