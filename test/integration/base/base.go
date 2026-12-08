@@ -30,10 +30,14 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	rc "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/routes"
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/status"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
+	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/yaml"
@@ -768,6 +772,41 @@ func (b *BaseSuite) ExpectRouteConditionsUpdated(ctx context.Context, namespace,
 		return res
 	}) {
 		b.T().Fatalf("conditions not correct,\nGot %+v\nExpected %+v\n", gotConditions, expectedConditions)
+	}
+}
+
+// ExpectGatewayStatus waits for the Gateway's whole status to match the YAML
+// expectations: status.conditions and status.listeners. It is the Gateway's own
+// status; entries contributed by a ListenerSet are reported on the ListenerSet.
+func (b *BaseSuite) ExpectGatewayStatus(
+	ctx context.Context,
+	namespace, name string,
+	expectedConditions conditions.Conditions,
+	expectedListenerStatuses []gatewayv1.ListenerStatus,
+) {
+	gw := &gatewayv1.Gateway{}
+	var gotConditions conditions.Conditions
+	if !utils.WaitFor(ctx, interval, timeout, func() bool {
+		if err := b.IntTest().Client.Get(
+			ctx,
+			types.NamespacedName{Name: name, Namespace: namespace}, gw,
+		); err != nil {
+			return false
+		}
+
+		gotConditions = conditions.NewConditionsFromMetav1Conditions(gw.Status.Conditions)
+		if !gotConditions.Equal(expectedConditions) {
+			return false
+		}
+		return status.ListenerStatusesEqual(gw.Status.Listeners, expectedListenerStatuses)
+	}) {
+		opts := cmpopts.IgnoreTypes(v1.Time{})
+		diffConditions := cmp.Diff(expectedConditions, gotConditions, opts)
+		utils.SortListenerStatus(expectedListenerStatuses)
+		utils.SortListenerStatus(gw.Status.Listeners)
+		diffListeners := cmp.Diff(expectedListenerStatuses, gw.Status.Listeners, opts)
+		b.T().Fatalf("conditions not correct for Gateway [%s/%s]. Diff conds: \n%v. Diff listener conds \n%v",
+			namespace, name, diffConditions, diffListeners)
 	}
 }
 

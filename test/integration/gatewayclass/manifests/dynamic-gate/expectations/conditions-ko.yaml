@@ -1,3 +1,4 @@
+# GatewayClass.status.conditions, as published by the controller.
 - message: 'invalid parametersRef: spec.parametersRef: Not found: "huggate"'
   reason: InvalidParameters
   status: "False"

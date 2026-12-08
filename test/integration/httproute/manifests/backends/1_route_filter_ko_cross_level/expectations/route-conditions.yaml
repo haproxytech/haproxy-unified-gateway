@@ -1,3 +1,4 @@
+# HAProxy backend as read from the runtime API (not a Kubernetes status).
 parents:
 - conditions:
   - message: "rule 0: rule URLRewrite and backendRef RequestRedirect cannot be used together"

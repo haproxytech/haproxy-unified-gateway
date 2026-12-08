@@ -1,3 +1,4 @@
+# Gateway.status.conditions, as published by the controller.
   - message: 'invalid parametersRef: spec.parametersRef: Not found: "huggate2"'
     observedGeneration: 1
     reason: InvalidParameters

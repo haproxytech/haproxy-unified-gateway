@@ -1,3 +1,4 @@
+# Gateway.status.listeners, as published by the controller.
 - attachedRoutes: 0
   conditions:
   - message: Listener is accepted

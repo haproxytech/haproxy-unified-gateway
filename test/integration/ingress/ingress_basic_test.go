@@ -18,8 +18,6 @@ import (
 	"path"
 	"testing"
 
-	"github.com/haproxytech/client-native/v6/models"
-	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"github.com/stretchr/testify/suite"
 )
@@ -211,15 +209,8 @@ func (s *IngressTestSuite) Test_Ingress_MissingTLSSecretKeepsSharedHTTPS() {
 	// Barrier: the second Ingress is programmed on the shared frontends.
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations-after-missing-secret-ingress", "maps"))
 
-	ns := s.IntTest().Namespace
-	s.ExpectCrtLists(s.IntTest().Ctx, map[futils.FilePath][]string{
-		{
-			Dir:      path.Join(s.IntTest().HaproxyCfgDir, "certlists"),
-			FileName: "/hug_https_8443.list",
-		}: {
-			path.Join(s.IntTest().HaproxyCfgDir, "certs", ns, "in", "hug_"+ns+"_ingress-tls.pem"),
-		},
-	})
+	s.ExpectCrtLists(s.IntTest().Ctx,
+		s.YamlToCrtLists(path.Join(fixturePath, "expectations-after-missing-secret-ingress", "crtlists.yaml")))
 	// The missing certificate is left out of the crt-list, but the shared https
 	// listener stays programmed and still routes both hosts.
 	s.ExpectMapContents("hug_https_8443", path.Join(fixturePath, "expectations-after-missing-secret-ingress", "maps"))
@@ -450,28 +441,10 @@ func (s *IngressTestSuite) Test_Ingress_TLSMultipleCertsInCrtList() {
 
 	// Both certificates are loaded into the https listener's crt-list, so HAProxy
 	// can offload either host by SNI.
-	ns := s.IntTest().Namespace
-	expectedCrtLists := map[futils.FilePath][]string{
-		{
-			Dir:      path.Join(s.IntTest().HaproxyCfgDir, "certlists"),
-			FileName: "/hug_https_8443.list",
-		}: {
-			path.Join(s.IntTest().HaproxyCfgDir, "certs", ns, "of", "hug_"+ns+"_offload.pem"),
-			path.Join(s.IntTest().HaproxyCfgDir, "certs", ns, "of", "hug_"+ns+"_offload2.pem"),
-		},
-	}
-	s.ExpectCrtLists(s.IntTest().Ctx, expectedCrtLists)
+	s.ExpectCrtLists(s.IntTest().Ctx,
+		s.YamlToCrtLists(path.Join(fixturePath, "expectations", "crtlists.yaml")))
 
 	// The per-host certificates are usable, identified by their subject CN.
-	expectedCerts := []*models.SslCertificate{
-		{
-			StorageName: path.Join(s.IntTest().HaproxyCfgDir, "certs", ns, "of", "hug_"+ns+"_offload.pem"),
-			Subject:     "/CN=offload.haproxy",
-		},
-		{
-			StorageName: path.Join(s.IntTest().HaproxyCfgDir, "certs", ns, "of", "hug_"+ns+"_offload2.pem"),
-			Subject:     "/CN=offload2.haproxy",
-		},
-	}
-	s.ExpectCertificates(s.IntTest().Ctx, expectedCerts)
+	s.ExpectCertificates(s.IntTest().Ctx,
+		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates.yaml")))
 }

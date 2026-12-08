@@ -20,30 +20,31 @@
 // listeners, the conditions both objects publish for them, and what the data plane
 // keeps when the ListenerSet goes away.
 //
-// The conditions each case asserts, by object, are these. `exact` means the case
+// The conditions each case asserts, by object, are these. Every condition assertion
 // pins the whole set the object publishes for that listener, so an extra condition
-// fails the case as much as a missing one; `present` means it pins one condition
-// and leaves the rest to the implementation. A dash means the case asserts nothing
-// of that condition -- so the table also says what is *not* covered yet.
+// fails the case as much as a missing one. A dash means the case asserts nothing of
+// that object -- so the table also says what is *not* covered yet. Route conditions,
+// where asserted, are compared as the whole status.parents, including the parents
+// that must stay absent.
 //
 // | case                                                | Gateway                 | ListenerSet                       | entry                                                             | route                    |
 // |-----------------------------------------------------|-------------------------|-----------------------------------|-------------------------------------------------------------------|--------------------------|
-// | 1 contribution                                      | attachedListenerSets=1  | Accepted=True, Programmed=True    | ResolvedRefs/Accepted/Programmed=True, attachedRoutes=1, exact     | attaches, no condition   |
+// | 1 contribution                                      | attachedListenerSets=1  | Accepted=True, Programmed=True    | ResolvedRefs/Accepted/Programmed=True, attachedRoutes=1            | attaches, no condition   |
 // | 2 sibling conflicts (A older, B refused)            | attachedListenerSets=1  | A Accepted/Programmed=True, B Accepted/Programmed=False/ListenersNotValid | A: accepted, exact -- B: Accepted/Programmed=False/<conflict> + Conflicted=True/<conflict> + ResolvedRefs=True, exact | -                        |
-// | **3** ReferenceGrant naming the ListenerSet         | not asserted            | refused, then Accepted/Programmed=True | refused: ResolvedRefs=False/RefNotPermitted, present -- permitted: accepted, exact | -                        |
+// | **3** ReferenceGrant naming the ListenerSet         | not asserted            | refused, then Accepted/Programmed=True | refused: Accepted=True, ResolvedRefs=False/RefNotPermitted, Programmed=False/Invalid -- permitted: accepted, exact | -                        |
 // | **4** deletion on a shared frontend                 | attachedListenerSets=0  | gone                              | gone, and the entry is gone from the surviving frontend's map     | -                        |
 // | **5** re-parenting to another Gateway               | A: 1 then 0, B: 0 then 1 | Accepted/Programmed=True          | accepted, exact throughout, attachedRoutes=1, the map line names B | follows the ListenerSet  |
-// | **10/12** parity, one route naming both listeners   | attachedRoutes=1        | Accepted/Programmed=True          | accepted, exact, attachedRoutes=1                                  | attaches to both, Accepted=True on each (present) |
-// | **11/13** parity, one route per side                | attachedRoutes=1        | Accepted/Programmed=True          | accepted, exact, attachedRoutes=1                                  | attaches to its own (present; the TLS pair asserts the count instead) |
-// | **14/15** parity, HTTPS terminating per origin      | attachedRoutes=1        | Accepted/Programmed=True          | accepted, exact, attachedRoutes=1                                  | attaches to both / to its own, Accepted=True (present) |
+// | **10/12** parity, one route naming both listeners   | attachedRoutes=1        | Accepted/Programmed=True          | accepted, exact, attachedRoutes=1                                  | whole status.parents: both parents accepted and resolved |
+// | **11/13** parity, one route per side                | attachedRoutes=1        | Accepted/Programmed=True          | accepted, exact, attachedRoutes=1                                  | -                        |
+// | **14/15** parity, HTTPS terminating per origin      | attachedRoutes=1        | Accepted/Programmed=True          | accepted, exact, attachedRoutes=1                                  | whole status.parents for 14 |
 //
 // The conditions each case asserts come from the conformance suite, whose ListenerSet
 // cases pass. An accepted entry carries exactly ResolvedRefs=True, Accepted=True and
 // Programmed=True; a rejected one carries four -- the three that name the conflict,
 // with the conflict's reason on Accepted and Programmed as well
 // (Accepted=False/<reason>, Programmed=False/<reason>, Conflicted=True/<reason>),
-// plus ResolvedRefs=True, since losing a port is not a reference problem. Where the API leaves a set open -- the conditions of an entry whose
-// reference is not permitted -- the case pins one condition instead of the set.
+// plus ResolvedRefs=True, since losing a port is not a reference problem. A reference
+// that is not permitted keeps Accepted=True and denies only programmation.
 //
 // Three further cases cover the TLS configuration of a contributed entry rather than its
 // conditions: the certificate HAProxy loads, and the crt-list of a port both origins
@@ -67,98 +68,12 @@ import (
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
-// acceptedEntry is what a listener contributes when nothing stands in its way.
-func acceptedEntry() []metav1.Condition {
-	return []metav1.Condition{
-		{
-			Type:   string(gatewayv1.ListenerEntryConditionResolvedRefs),
-			Status: metav1.ConditionTrue,
-			Reason: string(gatewayv1.ListenerEntryReasonResolvedRefs),
-		},
-		{
-			Type:   string(gatewayv1.ListenerEntryConditionAccepted),
-			Status: metav1.ConditionTrue,
-			Reason: string(gatewayv1.ListenerEntryReasonAccepted),
-		},
-		{
-			Type:   string(gatewayv1.ListenerEntryConditionProgrammed),
-			Status: metav1.ConditionTrue,
-			Reason: string(gatewayv1.ListenerEntryReasonProgrammed),
-		},
-	}
-}
-
-// rejectedByConflict is what an entry carries when it loses a listener conflict:
-// four conditions. Three name the conflict, and carry its reason on all three --
-// Accepted and Programmed say why they are false, which is what the conformance
-// suite requires of a conflicted listener. The fourth is ResolvedRefs, and it is
-// true: a conflict is not a reference problem, and a listener that resolves its
-// references and loses a port says both.
-//
-// The conformance helper this shape was read from is a "must have these" check, not
-// an equality of sets, so it is the exact-set assertion here that pins the fourth.
-func rejectedByConflict(reason gatewayv1.ListenerEntryConditionReason) []metav1.Condition {
-	return []metav1.Condition{
-		{
-			Type:   string(gatewayv1.ListenerEntryConditionConflicted),
-			Status: metav1.ConditionTrue,
-			Reason: string(reason),
-		},
-		{
-			Type:   string(gatewayv1.ListenerEntryConditionAccepted),
-			Status: metav1.ConditionFalse,
-			Reason: string(reason),
-		},
-		{
-			Type:   string(gatewayv1.ListenerEntryConditionProgrammed),
-			Status: metav1.ConditionFalse,
-			Reason: string(reason),
-		},
-		{
-			Type:   string(gatewayv1.ListenerEntryConditionResolvedRefs),
-			Status: metav1.ConditionTrue,
-			Reason: string(gatewayv1.ListenerEntryReasonResolvedRefs),
-		},
-	}
-}
-
-// listenerSetServable is a ListenerSet whose entries are all valid.
-func listenerSetServable() []metav1.Condition {
-	return []metav1.Condition{
-		{
-			Type:   string(gatewayv1.ListenerSetConditionAccepted),
-			Status: metav1.ConditionTrue,
-			Reason: string(gatewayv1.ListenerSetReasonAccepted),
-		},
-		{
-			Type:   string(gatewayv1.ListenerSetConditionProgrammed),
-			Status: metav1.ConditionTrue,
-			Reason: string(gatewayv1.ListenerSetReasonProgrammed),
-		},
-	}
-}
-
-// listenerSetNotServable is a ListenerSet with no valid entry left. Accepted is
-// False and not just flagged: with nothing valid to serve, the ListenerSet is not
-// accepted at all. An entry reported invalid is still reported, which is why the
-// cases below assert the entry set separately from the roll-up.
-func listenerSetNotServable() []metav1.Condition {
-	return []metav1.Condition{
-		{
-			Type:   string(gatewayv1.ListenerSetConditionAccepted),
-			Status: metav1.ConditionFalse,
-			Reason: string(gatewayv1.ListenerSetReasonListenersNotValid),
-		},
-		{
-			Type:   string(gatewayv1.ListenerSetConditionProgrammed),
-			Status: metav1.ConditionFalse,
-			Reason: string(gatewayv1.ListenerSetReasonListenersNotValid),
-		},
-	}
+// expectationPath locates an expectation inside the fixture it belongs to.
+func expectationPath(fixturePath, name string) string {
+	return path.Join(fixturePath, "expectations", name)
 }
 
 // Test_1_Contribution is a ListenerSet contributing a listener the Gateway serves:
@@ -174,10 +89,7 @@ func (s *ListenerSetSuite) Test_1_Contribution() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-contributing", listenerSetServable())
-	// The entry is reported whatever its state, so the entry set is asserted too.
-	s.ExpectListenerSetEntries(ctx, ns, "listenerset-contributing", []string{"ls-listener"})
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset-contributing", "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-contributing", expectationPath(fixturePath, "status.yaml"))
 	// The route names the ListenerSet as its parent, so it lands on the entry
 	// rather than on the Gateway's own listener.
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "listenerset-contributing", "ls-listener", 1)
@@ -202,20 +114,28 @@ func (s *ListenerSetSuite) Test_2_SiblingConflicts() {
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-a", listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset-a", "ls-a-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-a", expectationPath(fixturePath, "status-a.yaml"))
+	// The contributed listener is on the port but not on the Gateway listener's
+	// hostname, so the Gateway itself is still accepted without a conflict reason.
+	s.ExpectGatewayStatus(ctx, ns, "hug-gateway",
+		s.YamlToConditions(expectationPath(fixturePath, "gateway-conditions-no-conflict.yaml")),
+		s.YamlToListenerStatuses(expectationPath(fixturePath, "gateway-listener-statuses.yaml")))
 
 	s.CreateFixtures(fixturePath, []string{"listenerset-b.yaml"})
 
-	s.ExpectListenerSetConditions(ctx, ns, "listenerset-b", listenerSetNotServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset-b", "ls-b-listener",
-		rejectedByConflict(gatewayv1.ListenerEntryReasonHostnameConflict))
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-b", expectationPath(fixturePath, "status-b.yaml"))
+	// The conflict is a ListenerSet one, but it is counted in the Gateway's own
+	// roll-up: Accepted keeps True and names the invalid listeners. The Gateway's
+	// status.listeners still holds only the listener it declares itself.
+	s.ExpectGatewayStatus(ctx, ns, "hug-gateway",
+		s.YamlToConditions(expectationPath(fixturePath, "gateway-conditions-conflict.yaml")),
+		s.YamlToListenerStatuses(expectationPath(fixturePath, "gateway-listener-statuses.yaml")))
 	// One, not two: attachedListenerSets counts the ListenerSets whose own Accepted
 	// condition is true, and this one is refused. It stays in its own status, which
 	// is where the refusal is reported.
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway", 1)
 	// Losing a conflict did not disturb the winner.
-	s.ExpectListenerSetEntryConditions(ctx, ns, "listenerset-a", "ls-a-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, "listenerset-a", expectationPath(fixturePath, "status-a.yaml"))
 }
 
 // Test_4_Deletion_On_A_Shared_Frontend deletes a ListenerSet from a Gateway whose
@@ -234,7 +154,7 @@ func (s *ListenerSetSuite) Test_4_Deletion_On_A_Shared_Frontend() {
 	ns := s.IntTest().Namespace
 	lsetName := "listenerset-contributing"
 
-	s.ExpectListenerSetEntryConditions(ctx, ns, lsetName, "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status.yaml"))
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway", 1)
 
 	s.CleanupFixtures(fixturePath, []string{"listenerset.yaml"})
@@ -277,8 +197,7 @@ func (s *ListenerSetSuite) Test_5_Reparenting() {
 	lsetName := "listenerset-moving"
 
 	// Attached to the first Gateway, and served there.
-	s.ExpectListenerSetConditions(ctx, ns, lsetName, listenerSetServable())
-	s.ExpectListenerSetEntryConditions(ctx, ns, lsetName, "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-before-move.yaml"))
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway-a", 1)
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway-b", 0)
 
@@ -288,9 +207,11 @@ func (s *ListenerSetSuite) Test_5_Reparenting() {
 
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway-b", 1)
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway-a", 0)
-	// The route is parented to the ListenerSet, so it followed it.
+	// The route is parented to the ListenerSet, so it followed it. The entry's
+	// conditions are stamped with the generation the move produced, not the one the
+	// first half asserted.
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, lsetName, "ls-listener", 1)
-	s.ExpectListenerSetEntryConditions(ctx, ns, lsetName, "ls-listener", acceptedEntry())
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-after-move.yaml"))
 	// The entry keeps its line in the map of that port, and the line changes hands:
 	// it names the second Gateway now, and no longer the first. The line does not
 	// disappear, because HUG's frontends are keyed on the port, not on the Gateway --
@@ -331,15 +252,9 @@ func (s *ListenerSetSuite) Test_3_ReferenceGrant_From_The_ListenerSet() {
 	s.CreateFixturesInNamespace(fixturePath, secretNamespace, []string{"secret.yaml"})
 	defer s.CleanupFixturesInNamespace(fixturePath, secretNamespace, []string{"secret.yaml"})
 
-	// Nothing permits the reference yet, so the entry cannot resolve it. Its other
-	// conditions are the implementation's to render, hence the presence assertion;
-	// the roll-up, which the conformance suite pins, is asserted as an exact set.
-	s.ExpectListenerSetEntryHasCondition(ctx, ns, lsetName, "ls-listener", metav1.Condition{
-		Type:   string(gatewayv1.ListenerEntryConditionResolvedRefs),
-		Status: metav1.ConditionFalse,
-		Reason: string(gatewayv1.ListenerEntryReasonRefNotPermitted),
-	})
-	s.ExpectListenerSetConditions(ctx, ns, lsetName, listenerSetNotServable())
+	// Nothing permits the reference yet, so the entry cannot resolve it: the whole
+	// status shows the entry refused and the ListenerSet rolled up as not servable.
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-without-grant.yaml"))
 
 	// The grant, in the namespace of the Secret, naming the ListenerSet as the
 	// resource the reference comes from. Built here rather than kept as a manifest
@@ -364,6 +279,5 @@ func (s *ListenerSetSuite) Test_3_ReferenceGrant_From_The_ListenerSet() {
 		_ = utils.DeleteRuntimeObject(ctx, s.IntTest().Client, grant, false)
 	}()
 
-	s.ExpectListenerSetEntryConditions(ctx, ns, lsetName, "ls-listener", acceptedEntry())
-	s.ExpectListenerSetConditions(ctx, ns, lsetName, listenerSetServable())
+	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-with-grant.yaml"))
 }

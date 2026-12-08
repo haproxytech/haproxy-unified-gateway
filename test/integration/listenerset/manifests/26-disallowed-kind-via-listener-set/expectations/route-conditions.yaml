@@ -1,0 +1,19 @@
+# HTTPRoute.status.parents, as published by the controller.
+parents:
+- conditions:
+  - message: Route kind not allowed by listeners
+    observedGeneration: 1
+    reason: NotAllowedByListeners
+    status: "False"
+    type: Accepted
+  - message: References resolved
+    observedGeneration: 1
+    reason: ResolvedRefs
+    status: "True"
+    type: ResolvedRefs
+  controllerName: gate.haproxy.org/hug
+  parentRef:
+    group: gateway.networking.k8s.io
+    kind: ListenerSet
+    name: listenerset-tls-only
+    sectionName: ls-tls-listener

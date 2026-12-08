@@ -15,21 +15,7 @@
 package gatewaytlsmultiple
 
 import (
-	"context"
-	"time"
-
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/status"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
-	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
-
-	"k8s.io/apimachinery/pkg/types"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-)
-
-const (
-	timeout  = time.Second * 30
-	interval = time.Second * 1
 )
 
 type GatewayTLSMultipleSuite struct {
@@ -42,29 +28,4 @@ func (s *GatewayTLSMultipleSuite) SetupSuite() {
 
 func (s *GatewayTLSMultipleSuite) TearDownSuite() {
 	s.BaseSuite.TearDownSuite()
-}
-
-func (s *GatewayTLSMultipleSuite) expectConditionsUpdated(ctx context.Context, namespace, name string,
-	expectedConditions conditions.Conditions,
-	expectedListenerStatuses []gatewayv1.ListenerStatus,
-) {
-	gw := &gatewayv1.Gateway{}
-	if !utils.WaitFor(ctx, interval, timeout, func() bool {
-		if err := s.IntTest().Client.Get(
-			s.IntTest().Ctx,
-			types.NamespacedName{Name: name, Namespace: namespace}, gw,
-		); err != nil {
-			return false
-		}
-
-		gotConditions := conditions.NewConditionsFromMetav1Conditions(gw.Status.Conditions)
-
-		if resGwConds := gotConditions.Equal(expectedConditions); !resGwConds {
-			return false
-		}
-
-		return status.ListenerStatusesEqual(gw.Status.Listeners, expectedListenerStatuses)
-	}) {
-		s.T().Fatal("conditions not correct")
-	}
 }
