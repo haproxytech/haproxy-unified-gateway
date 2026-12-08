@@ -28,7 +28,6 @@ import (
 type NoBackendRefsSuite struct {
 	base.BaseSuite
 	gwapiCompat bool
-	echoServer  *echoServer
 }
 
 func TestNoBackendRefsDefaultSuite(t *testing.T) {
@@ -43,10 +42,8 @@ func (s *NoBackendRefsSuite) SetupSuite() {
 	s.BaseSuite.SetupSuite("", 0, func(test *base.IntTest) {
 		test.GWAPICompat = s.gwapiCompat
 	})
-	s.echoServer = startEchoServer(s.T())
 }
 
 func (s *NoBackendRefsSuite) TearDownSuite() {
-	s.echoServer.stop()
 	s.BaseSuite.TearDownSuite()
 }

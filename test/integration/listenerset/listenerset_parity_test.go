@@ -15,9 +15,11 @@
 package listenerset
 
 import (
+	"net/http"
 	"path"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 )
 
@@ -47,6 +49,7 @@ func (s *ListenerSetSuite) Test_10_TLSRoute_Parity_From_One_Route() {
 	manifests := []string{"gatewayclass.yaml", "gateway.yaml", "listenerset.yaml", "tlsroute.yaml", "http-echo.yaml"}
 	s.CreateFixtures(fixturePath, manifests)
 	defer s.CleanupFixtures(fixturePath, manifests)
+	s.startTLSPassthroughBackend()
 
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
@@ -59,6 +62,10 @@ func (s *ListenerSetSuite) Test_10_TLSRoute_Parity_From_One_Route() {
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "parity-listenerset", "tls", 1)
 
 	s.expectTLSRouteParity(ns)
+
+	// Both sides serve the route over passthrough, with the same hostname.
+	s.ExpectHTTPSEcho(8088, "http-echo-tls", "parity.haproxy", "parity.haproxy", "/", http.StatusOK)
+	s.ExpectHTTPSEcho(8081, "http-echo-tls", "parity.haproxy", "parity.haproxy", "/", http.StatusOK)
 }
 
 // Test_11_TLSRoute_Parity_From_Two_Routes is the same pair with one TLSRoute per side:
@@ -83,6 +90,11 @@ func (s *ListenerSetSuite) Test_11_TLSRoute_Parity_From_Two_Routes() {
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "parity-listenerset", "tls", 1)
 
 	s.expectTLSRouteParity(ns, base.NamingDifference{"parity-route-gateway", "parity-route-listener-set"})
+
+	// Distinct route objects, same reached backend on both sides.
+	s.startTLSPassthroughBackend()
+	s.ExpectHTTPSEcho(8088, "http-echo-tls", "parity.haproxy", "parity.haproxy", "/", http.StatusOK)
+	s.ExpectHTTPSEcho(8081, "http-echo-tls", "parity.haproxy", "parity.haproxy", "/", http.StatusOK)
 }
 
 // Test_12_HTTPRoute_Parity_From_One_Route is the HTTP pair fed by a single HTTPRoute
@@ -108,6 +120,11 @@ func (s *ListenerSetSuite) Test_12_HTTPRoute_Parity_From_One_Route() {
 	s.ExpectRouteConditionsUpdated(ctx, ns, "parity-route",
 		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
 
+	// Both origins serve the same host and path. They are two listeners, so both
+	// ports must answer with the echo backend.
+	s.ExpectHTTPEcho(8088, "http-echo", "parity.haproxy", "/parity", http.StatusOK)
+	s.ExpectHTTPEcho(8081, "http-echo", "parity.haproxy", "/parity", http.StatusOK)
+
 	s.expectHTTPRouteParity(ns)
 }
 
@@ -128,6 +145,10 @@ func (s *ListenerSetSuite) Test_13_HTTPRoute_Parity_From_Two_Routes() {
 	s.ExpectListenerSetStatus(ctx, ns, "parity-listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectAttachedRoute(ctx, ns, "parity-gateway", "http", 1)
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "parity-listenerset", "http", 1)
+
+	// One route per side, same request on each port.
+	s.ExpectHTTPEcho(8088, "http-echo", "parity.haproxy", "/parity", http.StatusOK)
+	s.ExpectHTTPEcho(8081, "http-echo", "parity.haproxy", "/parity", http.StatusOK)
 
 	s.expectHTTPRouteParity(ns, base.NamingDifference{"parity-route-gateway", "parity-route-listener-set"})
 }
@@ -164,6 +185,9 @@ func (s *ListenerSetSuite) Test_14_HTTPSRoute_Parity_From_One_Route() {
 	s.ExpectCertificatesLoaded(ctx,
 		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates.yaml")))
 
+	s.ExpectHTTPSEcho(8088, "http-echo", "parity.haproxy", "parity.haproxy", "/parity", http.StatusOK)
+	s.ExpectHTTPSEcho(8081, "http-echo", "parity.haproxy", "parity.haproxy", "/parity", http.StatusOK)
+
 	s.expectHTTPSRouteParity(ns)
 }
 
@@ -190,6 +214,9 @@ func (s *ListenerSetSuite) Test_15_HTTPSRoute_Parity_From_Two_Routes() {
 	s.ExpectCertificatesLoaded(ctx,
 		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates.yaml")))
 
+	s.ExpectHTTPSEcho(8088, "http-echo", "parity.haproxy", "parity.haproxy", "/parity", http.StatusOK)
+	s.ExpectHTTPSEcho(8081, "http-echo", "parity.haproxy", "parity.haproxy", "/parity", http.StatusOK)
+
 	s.expectHTTPSRouteParity(ns, base.NamingDifference{"parity-route-gateway", "parity-route-listener-set"})
 }
 
@@ -206,6 +233,19 @@ func (s *ListenerSetSuite) certificatePath(secretNamespace, secretName string) s
 
 func (s *ListenerSetSuite) expectTLSRouteParity(ns string, extra ...base.NamingDifference) {
 	s.expectConfigurationParity(ns, "hug_tls_8088", "hug_tls_8081", extra...)
+}
+
+// startTLSPassthroughBackend publishes a local backend that terminates TLS, as
+// a passthrough TLSRoute requires. The parity fixtures name it http-echo-tls.
+func (s *ListenerSetSuite) startTLSPassthroughBackend() {
+	tlsConfig, err := httpclient.SelfSignedTLSConfig("parity.haproxy")
+	s.Require().NoError(err)
+	s.StartLocalBackend(httpclient.LocalBackendOpts{
+		ServiceName: "http-echo-tls",
+		PortName:    "https",
+		TLSConfig:   tlsConfig,
+		Handler:     httpclient.Echo("http-echo-tls"),
+	})
 }
 
 // expectHTTPRouteParity compares the two HTTP frontends of a parity case and their maps.

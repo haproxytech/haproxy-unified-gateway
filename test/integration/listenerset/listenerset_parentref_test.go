@@ -41,6 +41,7 @@
 package listenerset
 
 import (
+	"net/http"
 	"path"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
@@ -130,6 +131,7 @@ func (s *ListenerSetSuite) Test_ParentRef_4_Becomes_Managed() {
 
 	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "listenerset", "ls-listener", 1)
+	s.ExpectHTTPEcho(31081, "http-echo", "ls.haproxy", "/served", http.StatusOK)
 }
 
 // Test_ParentRef_5_Stops_Being_Managed is the same transition backwards: the Gateway
@@ -158,6 +160,7 @@ func (s *ListenerSetSuite) Test_ParentRef_5_Stops_Being_Managed() {
 	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectMapEntryMentions("hug_http_31081/listener_exact_match.map", "ls.haproxy",
 		[]string{"foreign-gateway"}, nil)
+	s.ExpectHTTPEcho(31081, "http-echo", "ls.haproxy", "/served", http.StatusOK)
 
 	// And away from us: the Gateway now names another controller's class.
 	s.CreateFixtures(fixturePath, []string{"gateway-foreign.yaml"})
@@ -312,6 +315,8 @@ func (s *ListenerSetSuite) Test_DisallowedKind_Through_A_ListenerSet() {
 
 	s.ExpectRouteConditionsUpdated(ctx, ns, "route-wrong-kind",
 		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
+
+	s.ExemptHTTP("the listener is TLS-only; the refused HTTPRoute cannot be probed over HTTP")
 }
 
 // Test_IncompatibleKinds_Make_The_ListenerSet_Unservable is the aggregate reading of a
@@ -361,6 +366,9 @@ func (s *ListenerSetSuite) Test_Route_Naming_A_Refused_ListenerSet() {
 	// extra or missing parent fails as much as a wrong condition.
 	s.ExpectRouteConditionsUpdated(ctx, ns, "route-two-parents",
 		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
+
+	s.ExpectHTTPEcho(31081, "http-echo", "gateway.haproxy", "/served", http.StatusOK)
+	s.ExpectHTTPEcho(31081, "http-echo", "ls.haproxy", "/served", http.StatusNotFound)
 }
 
 // Test_Route_Naming_An_Absent_ListenerSet is the other refusal, and this one owes
@@ -382,6 +390,9 @@ func (s *ListenerSetSuite) Test_Route_Naming_An_Absent_ListenerSet() {
 	// checked.
 	s.ExpectRouteConditionsUpdated(ctx, ns, "route-two-parents",
 		s.YamlToRouteConditions(path.Join(fixturePath, "expectations", "route-conditions.yaml")))
+
+	s.ExpectHTTPEcho(31081, "http-echo", "gateway.haproxy", "/served", http.StatusOK)
+	s.ExpectHTTPEcho(31081, "http-echo", "ls.haproxy", "/served", http.StatusNotFound)
 }
 
 // Test_ParentRef_Class_Handed_Over is the one way a GatewayClass changes hands: not by
@@ -408,6 +419,7 @@ func (s *ListenerSetSuite) Test_ParentRef_Class_Handed_Over() {
 	s.ExpectListenerSetStatus(ctx, ns, "listenerset", expectationPath(fixturePath, "status.yaml"))
 	s.ExpectMapEntryMentions("hug_http_31081/listener_exact_match.map", "ls.haproxy",
 		[]string{"hug-gateway"}, nil)
+	s.ExpectHTTPEcho(31081, "http-echo", "ls.haproxy", "/served", http.StatusOK)
 
 	// The name changes hands: ours goes, another controller's arrives under the same
 	// name. The Gateway names it throughout.

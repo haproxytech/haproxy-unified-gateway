@@ -16,9 +16,11 @@ package httprouteisolationwithintersection
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
 	rc "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/routes"
@@ -33,10 +35,16 @@ const (
 
 type HTTPRouteIsolationSuite struct {
 	base.BaseSuite
+	client *httpclient.Client
 }
 
 func (s *HTTPRouteIsolationSuite) SetupSuite() {
 	s.BaseSuite.SetupSuite("", 0)
+	s.StartLocalBackend(httpclient.LocalBackendOpts{
+		ServiceName: "http-echo",
+		Handler:     httpclient.Echo("http-echo"),
+	})
+	s.client = s.NewHTTPClient(8080)
 }
 
 func (s *HTTPRouteIsolationSuite) TearDownSuite() {
@@ -62,4 +70,20 @@ func (s *HTTPRouteIsolationSuite) expectConditionsUpdated(ctx context.Context, n
 	}) {
 		s.T().Fatalf("conditions not correct,\nGot %+v\nExpected %+v\n", gotConditions, expectedConditions)
 	}
+}
+
+func (s *HTTPRouteIsolationSuite) expectEcho(backend, host, path string) {
+	s.ExpectHTTP(s.client, httpclient.Request{Method: http.MethodGet, Host: host, Path: path},
+		httpclient.Expectation{Status: http.StatusOK, Check: func(r httpclient.Response) bool {
+			var got httpclient.EchoResponse
+			return r.JSON(&got) == nil &&
+				got.Backend == backend &&
+				got.Host == host &&
+				got.Path == path
+		}})
+}
+
+func (s *HTTPRouteIsolationSuite) expectNotFound(host, path string) {
+	s.ExpectHTTP(s.client, httpclient.Request{Method: http.MethodGet, Host: host, Path: path},
+		httpclient.Expectation{Status: http.StatusNotFound})
 }

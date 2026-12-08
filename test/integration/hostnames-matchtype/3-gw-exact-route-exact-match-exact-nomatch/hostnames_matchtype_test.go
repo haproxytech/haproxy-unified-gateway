@@ -15,6 +15,7 @@
 package hostnames_matchtype3
 
 import (
+	"net/http"
 	"path"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
@@ -51,4 +52,6 @@ func (s *HostnamesMatchtypeSuite3) Test_3_Exact_Route_Exact_Match_Exact_Nomatch(
 
 	// For FE https
 	s.ExpectMapContents(mapFilePath2, expectedMapsPath)
+
+	s.ExpectHTTPEcho(31081, "http-echo", "offload.haproxy", "/api/", http.StatusNotFound)
 }

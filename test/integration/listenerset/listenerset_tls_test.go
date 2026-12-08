@@ -15,6 +15,7 @@
 package listenerset
 
 import (
+	"net/http"
 	"path"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
@@ -62,6 +63,7 @@ func (s *ListenerSetSuite) Test_6_TLS_Two_Origins() {
 	fixturePath := path.Join(utils.GetCRDFixturePath(), fixtureDir)
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
+	s.ExemptHTTP("asserts TLS certificates and the shared crt-list; the fixture has no Route")
 
 	ctx := s.IntTest().Ctx
 	ns := s.IntTest().Namespace
@@ -116,6 +118,7 @@ func (s *ListenerSetSuite) Test_7_TLS_ReferenceGrant_From_The_ListenerSet() {
 	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-without-grant.yaml"))
 	s.ExpectCrtList(ctx, frontend,
 		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-without-grant.yaml")))
+	s.ExpectHTTPSEcho(31444, "http-echo", "ls-grant-tls.haproxy", "ls-grant-tls.haproxy", "/", http.StatusNotFound)
 
 	grant := s.listenerSetCertificateGrant("allow-listener-set-cert", "ListenerSet", "ls-grant-cert")
 	s.Require().NoError(utils.CreateRuntimeObject(ctx, s.IntTest().Client, grant, true))
@@ -128,6 +131,7 @@ func (s *ListenerSetSuite) Test_7_TLS_ReferenceGrant_From_The_ListenerSet() {
 		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-with-grant.yaml")))
 	s.ExpectCertificatesLoaded(ctx,
 		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates-entry.yaml")))
+	s.ExpectHTTPSEcho(31444, "http-echo", "ls-grant-tls.haproxy", "ls-grant-tls.haproxy", "/", http.StatusOK)
 }
 
 // Test_8_TLS_Grant_Naming_The_Gateway_Does_Not_Cover is the same reference as case 7, with
@@ -161,6 +165,7 @@ func (s *ListenerSetSuite) Test_8_TLS_Grant_Naming_The_Gateway_Does_Not_Cover() 
 	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-wrong-origin.yaml"))
 	s.ExpectCrtList(ctx, frontend,
 		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-wrong-origin.yaml")))
+	s.ExpectHTTPSEcho(8443, "http-echo", "ls-wrong-origin.haproxy", "ls-wrong-origin.haproxy", "/", http.StatusNotFound)
 
 	rightOrigin := s.listenerSetCertificateGrant("allow-listener-set-cert", "ListenerSet", "ls-grant-cert")
 	s.Require().NoError(utils.CreateRuntimeObject(ctx, s.IntTest().Client, rightOrigin, true))
@@ -173,6 +178,7 @@ func (s *ListenerSetSuite) Test_8_TLS_Grant_Naming_The_Gateway_Does_Not_Cover() 
 		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-right-origin.yaml")))
 	s.ExpectCertificatesLoaded(ctx,
 		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates-entry.yaml")))
+	s.ExpectHTTPSEcho(8443, "http-echo", "ls-wrong-origin.haproxy", "ls-wrong-origin.haproxy", "/", http.StatusOK)
 }
 
 // Test_9_TLS_Grant_Revoked is case 7 backwards: the grant is there from the start, and
@@ -208,6 +214,7 @@ func (s *ListenerSetSuite) Test_9_TLS_Grant_Revoked() {
 		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-permitted.yaml")))
 	s.ExpectCertificatesLoaded(ctx,
 		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates-entry.yaml")))
+	s.ExpectHTTPSEcho(9090, "http-echo", "ls-revoked-tls.haproxy", "ls-revoked-tls.haproxy", "/", http.StatusOK)
 
 	// Revoked: the reference stops resolving, the entry is no longer servable, and the
 	// certificate it brought leaves the crt-list while the Gateway's own stays. A failure
@@ -218,4 +225,5 @@ func (s *ListenerSetSuite) Test_9_TLS_Grant_Revoked() {
 	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-revoked.yaml"))
 	s.ExpectCrtList(ctx, frontend,
 		s.YamlToCrtList(frontend, path.Join(fixturePath, "expectations", "crtlists-revoked.yaml")))
+	s.ExpectHTTPSEcho(9090, "http-echo", "ls-revoked-tls.haproxy", "ls-revoked-tls.haproxy", "/", http.StatusNotFound)
 }

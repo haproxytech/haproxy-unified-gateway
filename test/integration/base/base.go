@@ -58,9 +58,14 @@ const (
 
 type BaseSuite struct {
 	suite.Suite
-	metricsCancel context.CancelFunc
-	metricsDone   chan struct{}
-	test          IntTest
+	metricsCancel       context.CancelFunc
+	metricsDone         chan struct{}
+	routingFixture      string
+	httpExemptReason    string
+	httpExemptAllReason string
+	test                IntTest
+	requestCalls        int
+	routingApplied      bool
 }
 
 func (b *BaseSuite) IntTest() IntTest {
@@ -330,6 +335,7 @@ func (b *BaseSuite) CreateFixtures(fixturePath string, manifestNames []string) {
 	}
 	err := utils.CreateRuntimeObjectsFromYAMLFiles(params)
 	b.Require().NoError(err)
+	b.markRoutingFixture(fixturePath, manifestNames)
 }
 
 // CleanupFixturesCheckMapFiles is similar to CleanupFixtures, but it takes an additional
@@ -371,6 +377,7 @@ func (b *BaseSuite) CreateFixturesInNamespace(fixturePath, namespace string, man
 	}
 	err := utils.CreateRuntimeObjectsFromYAMLFiles(params)
 	b.Require().NoError(err)
+	b.markRoutingFixture(fixturePath, manifestNames)
 }
 
 func (b *BaseSuite) CleanupFixtures(fixturePath string, manifestNames []string) {

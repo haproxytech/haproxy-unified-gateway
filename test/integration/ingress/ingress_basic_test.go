@@ -15,9 +15,11 @@
 package ingress
 
 import (
+	"net/http"
 	"path"
 	"testing"
 
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"github.com/stretchr/testify/suite"
 )
@@ -42,6 +44,7 @@ func (s *IngressTestSuite) Test_Ingress_Accepted() {
 	defer s.CleanupFixtures(fixturePath, manifests)
 
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusOK)
 }
 
 // When two Ingresses are created in the same batch, one bound to the controller
@@ -62,6 +65,10 @@ func (s *IngressTestSuite) Test_Ingress_NotAccepted_ForeignController() {
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
 	// The foreign-controller Ingress must not have produced a backend.
 	s.ExpectBackendsDoNotExist(s.IntTest().Ctx, "hug_e2e-tests-ingress_http-echo-foreign_80__")
+
+	// Only the eligible Ingress is served; the foreign one's host has no route.
+	s.ExpectHTTPEcho(8080, "http-echo", "hug.ingress", "/path1", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "foreign.ingress", "/path1", http.StatusNotFound)
 }
 
 // An Ingress backend that references its Service port by name is resolved to the
@@ -74,6 +81,7 @@ func (s *IngressTestSuite) Test_Ingress_NamedServicePort() {
 
 	// Service port "web" resolves to 80, so the backend name uses 80.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
+	s.ExpectHTTPEcho(8080, "http-echo", "named.ingress", "/named", http.StatusOK)
 }
 
 // Deleting the IngressClass an Ingress depends on must re-evaluate the Ingress
@@ -90,11 +98,13 @@ func (s *IngressTestSuite) Test_Ingress_BackendRemovedWhenIngressClassDeleted() 
 	const backendName = "hug_e2e-tests-ingress_http-echo_80__"
 	// Barrier: the Ingress is accepted and its backend is built.
 	s.expectBackendExists(backendName)
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusOK)
 
 	// Delete only the IngressClass: the Ingress becomes ineligible and its
 	// backend must be removed.
 	s.CleanupFixtures(fixturePath, []string{"ingressclass.yaml"})
 	s.ExpectBackendsDoNotExist(s.IntTest().Ctx, backendName)
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusNotFound)
 }
 
 // Adding the gate.v3.haproxy.org/cr-backend annotation to an Ingress's target
@@ -113,11 +123,13 @@ func (s *IngressTestSuite) Test_Ingress_ServiceBackendCRAppliedWhenAnnotationAdd
 	// has no backend-cr annotation yet, so be-svc is not merged).
 	s.expectBackendExists(backendName)
 	s.expectBackendServerTimeout(backendName, 50000)
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusOK)
 
 	// Add the Service-level annotation: the Ingress must be re-reconciled and its
 	// backend merged with be-svc (server_timeout 71000).
 	s.CreateFixtures(fixturePath, []string{"service-annotated.yaml"})
 	s.expectBackendServerTimeout(backendName, 71000)
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusOK)
 }
 
 // An Ingress whose cr-backend annotation points to a HUG (gate) Backend CR uses
@@ -138,6 +150,8 @@ func (s *IngressTestSuite) Test_Ingress_MistypedCRBackend_StillBuildsBackend() {
 	s.Require().NotNil(be.ServerTimeout)
 	s.Require().Equal(int64(50000), *be.ServerTimeout,
 		"the mistyped gate Backend CR must be ignored, not merged")
+
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusOK)
 }
 
 // An Ingress created before its IngressClass is ineligible; adding the matching
@@ -161,11 +175,14 @@ func (s *IngressTestSuite) Test_Ingress_BackendAppearsWhenIngressClassAddedLater
 	// ineligible target Ingress) has been processed.
 	s.expectBackendExists(barrierBackend)
 	s.ExpectBackendsDoNotExist(s.IntTest().Ctx, targetBackend)
+	s.ExpectHTTPEcho(8080, "http-echo-barrier", "barrier.ingress", "/path1", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo-target", "target.ingress", "/path1", http.StatusNotFound)
 
 	// Add the target IngressClass: the target Ingress must be re-evaluated and
 	// its backend created.
 	s.CreateFixtures(fixturePath, []string{"ic-target.yaml"})
 	s.expectBackendExists(targetBackend)
+	s.ExpectHTTPEcho(8080, "http-echo-target", "target.ingress", "/path1", http.StatusOK)
 }
 
 // An Ingress with spec.tls must bring up the synthetic https listener: its
@@ -184,6 +201,18 @@ func (s *IngressTestSuite) Test_Ingress_TLSBringsUpHTTPSListener() {
 	// runtime) because the TLS secret provides a certificate for the synthetic
 	// https listener.
 	s.ExpectMapContents("hug_https_8443", path.Join(fixturePath, "expectations", "maps"))
+
+	// Real HTTPS traffic: terminate TLS on the synthetic listener and reach the
+	// plain-HTTP backend.
+	echoBackend := func(r httpclient.Response) bool {
+		var got httpclient.EchoResponse
+		return r.JSON(&got) == nil &&
+			got.Backend == "http-echo" &&
+			got.Host == "offload.haproxy"
+	}
+	client := s.NewHTTPSClient(8443, "offload.haproxy")
+	s.ExpectHTTP(client, httpclient.Request{Method: http.MethodGet, Host: "offload.haproxy", Path: "/"},
+		httpclient.Expectation{Status: http.StatusOK, Check: echoBackend})
 }
 
 // The https listener is shared by every Ingress. A second Ingress naming a
@@ -200,6 +229,7 @@ func (s *IngressTestSuite) Test_Ingress_MissingTLSSecretKeepsSharedHTTPS() {
 	// runtime) because the TLS secret provides a certificate for the synthetic
 	// https listener.
 	s.ExpectMapContents("hug_https_8443", path.Join(fixturePath, "expectations", "maps"))
+	s.ExpectHTTPSEcho(8443, "http-echo", "offload.haproxy", "offload.haproxy", "/", http.StatusOK)
 
 	typoPath := path.Join(utils.GetCRDFixturePath(), "basic", "tls_missing_secret")
 	typoManifests := []string{"ingress-typo.yaml"}
@@ -214,6 +244,8 @@ func (s *IngressTestSuite) Test_Ingress_MissingTLSSecretKeepsSharedHTTPS() {
 	// The missing certificate is left out of the crt-list, but the shared https
 	// listener stays programmed and still routes both hosts.
 	s.ExpectMapContents("hug_https_8443", path.Join(fixturePath, "expectations-after-missing-secret-ingress", "maps"))
+	s.ExpectHTTPSEcho(8443, "http-echo", "offload.haproxy", "offload.haproxy", "/", http.StatusOK)
+	s.ExpectHTTPSEcho(8443, "http-echo", "typo.haproxy", "typo.haproxy", "/", http.StatusOK)
 }
 
 // An Ingress with only a default backend (no rules) must still produce a
@@ -226,6 +258,10 @@ func (s *IngressTestSuite) Test_Ingress_DefaultBackendBuildsBackend() {
 	defer s.CleanupFixtures(fixturePath, manifests)
 
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
+
+	// The default backend is a hostless fallback: any host and path reach it.
+	s.ExpectHTTPEcho(8080, "http-echo", "any.ingress", "/", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "any.ingress", "/anything", http.StatusOK)
 }
 
 // Ingress pathType must route to the matching HAProxy map: an Exact path lands
@@ -245,6 +281,21 @@ func (s *IngressTestSuite) Test_Ingress_PathTypeRoutesToCorrectMap() {
 	// path_prefix.map, so a swap fails the assertion. ExpectMapContents checks
 	// the files and the maps HAProxy serves from its runtime.
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+
+	// Real traffic: Exact only matches its own path, Prefix matches the subtree.
+	echoBackend := func(r httpclient.Response) bool {
+		var got httpclient.EchoResponse
+		return r.JSON(&got) == nil &&
+			got.Backend == "http-echo" &&
+			got.Host == "example.ingress"
+	}
+	client := s.NewHTTPClient(8080)
+	s.ExpectHTTP(client, httpclient.Request{Method: http.MethodGet, Host: "example.ingress", Path: "/exact"},
+		httpclient.Expectation{Status: http.StatusOK, Check: echoBackend})
+	s.ExpectHTTP(client, httpclient.Request{Method: http.MethodGet, Host: "example.ingress", Path: "/exact/child"},
+		httpclient.Expectation{Status: http.StatusNotFound})
+	s.ExpectHTTP(client, httpclient.Request{Method: http.MethodGet, Host: "example.ingress", Path: "/prefix/child"},
+		httpclient.Expectation{Status: http.StatusOK, Check: echoBackend})
 }
 
 // A managed Ingress must have its LoadBalancer status populated with the
@@ -261,6 +312,7 @@ func (s *IngressTestSuite) Test_Ingress_LoadBalancerStatusAdvertisesControllerAd
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
 	// Its LoadBalancer status advertises the controller address.
 	s.expectIngressLBHostname("ingress-echo", "hug.example.com")
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusOK)
 }
 
 // An Ingress with no TLS must not produce an empty-named frontend: the synthetic
@@ -275,6 +327,8 @@ func (s *IngressTestSuite) Test_Ingress_NoEmptyNameFrontendWithoutTLS() {
 	// Barrier: the Ingress is wired through, so the maps have been written.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
 	s.expectMapDirAbsent("hug_")
+	// The http listener still routes the Ingress normally.
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusOK)
 }
 
 // A multi-host Ingress declares several rules, each with its own host. Every
@@ -296,6 +350,12 @@ func (s *IngressTestSuite) Test_Ingress_MultiHostRoutesPerHost() {
 	// each rule's path is programmed in the prefix-match map, in the files and
 	// in HAProxy's runtime maps.
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+
+	// Each host is served on its own path and does not fall through to the other.
+	s.ExpectHTTPEcho(8080, "http-echo", "a.ingress", "/a", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "b.ingress", "/b", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "a.ingress", "/b", http.StatusNotFound)
+	s.ExpectHTTPEcho(8080, "http-echo", "b.ingress", "/a", http.StatusNotFound)
 }
 
 // An Ingress and a Gateway API HTTPRoute must coexist when their listeners land
@@ -318,6 +378,10 @@ func (s *IngressTestSuite) Test_Ingress_And_HTTPRoute_ShareFrontendAndBackend() 
 	// runtime maps, and both pointing at that one backend name.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+
+	// Both origins reach the one shared backend over the same frontend.
+	s.ExpectHTTPEcho(8080, "http-echo", "ingress.example", "/from-ingress", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "api.gateway.example", "/from-route", http.StatusOK)
 }
 
 // Deleting the Ingress must drop only the synthetic route's entries from the
@@ -340,11 +404,15 @@ func (s *IngressTestSuite) Test_Ingress_DeletionKeepsHTTPRouteInSharedFrontend()
 	const backendName = "hug_e2e-tests-ingress_http-echo_80__"
 	s.expectBackendExists(backendName)
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+	s.ExpectHTTPEcho(8080, "http-echo", "ingress.example", "/from-ingress", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "api.gateway.example", "/from-route", http.StatusOK)
 
 	// Delete only the Ingress: its synthetic route entries must go, the
 	// HTTPRoute's must stay.
 	s.CleanupFixtures(fixturePath, []string{"ingress.yaml"})
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations-after-ingress-deletion", "maps"))
+	s.ExpectHTTPEcho(8080, "http-echo", "ingress.example", "/from-ingress", http.StatusNotFound)
+	s.ExpectHTTPEcho(8080, "http-echo", "api.gateway.example", "/from-route", http.StatusOK)
 
 	// The backend is still referenced by the HTTPRoute, so deleting the
 	// Ingress must not have removed it. Checked after the maps settled, so the
@@ -371,10 +439,14 @@ func (s *IngressTestSuite) Test_HTTPRoute_DeletionKeepsIngressInSharedFrontend()
 	const backendName = "hug_e2e-tests-ingress_http-echo_80__"
 	s.expectBackendExists(backendName)
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+	s.ExpectHTTPEcho(8080, "http-echo", "ingress.example", "/from-ingress", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "api.gateway.example", "/from-route", http.StatusOK)
 
 	// Delete only the HTTPRoute: its entries must go, the Ingress's must stay.
 	s.CleanupFixtures(fixturePath, []string{"route.yaml"})
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations-after-httproute-deletion", "maps"))
+	s.ExpectHTTPEcho(8080, "http-echo", "ingress.example", "/from-ingress", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "api.gateway.example", "/from-route", http.StatusNotFound)
 
 	// The Ingress still references the backend, so it must survive the route's
 	// deletion. Checked after the maps settled, so the cycle completed.
@@ -394,12 +466,14 @@ func (s *IngressTestSuite) Test_Ingress_MapClearedWhenIngressDeleted() {
 	// ok/ingress.yaml routes host example.ingress.
 	s.expectBackendExists("hug_e2e-tests-ingress_http-echo_80__")
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusOK)
 
 	// Delete only the Ingress: its listener route entry must disappear from the
 	// files and from HAProxy's runtime maps, so the deleted host cannot be
 	// routed to a backend that is gone.
 	s.CleanupFixtures(fixturePath, []string{"ingress.yaml"})
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations-after-ingress-deletion", "maps"))
+	s.ExpectHTTPEcho(8080, "http-echo", "example.ingress", "/path1", http.StatusNotFound)
 }
 
 // A wildcard host ("*.<suffix>") must be routed through the listener route
@@ -420,6 +494,10 @@ func (s *IngressTestSuite) Test_Ingress_WildcardHostRoutesToWildcardMap() {
 	// (as a reversed suffix) and leave listener_route_exact_match empty, in the
 	// files and in HAProxy's runtime maps.
 	s.ExpectMapContents("hug_http_8080", path.Join(fixturePath, "expectations", "maps"))
+
+	// The wildcard serves a subdomain, not the bare suffix.
+	s.ExpectHTTPEcho(8080, "http-echo", "foo.wildcard.ingress", "/w", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", "wildcard.ingress", "/w", http.StatusNotFound)
 }
 
 // An Ingress may pair several hosts with their own TLS certificates. HUG loads
@@ -447,4 +525,8 @@ func (s *IngressTestSuite) Test_Ingress_TLSMultipleCertsInCrtList() {
 	// The per-host certificates are usable, identified by their subject CN.
 	s.ExpectCertificates(s.IntTest().Ctx,
 		s.YamlToCertificates(path.Join(fixturePath, "expectations", "certificates.yaml")))
+
+	// Both hosts terminate on the one https listener and reach the backend.
+	s.ExpectHTTPSEcho(8443, "http-echo", "offload.haproxy", "offload.haproxy", "/", http.StatusOK)
+	s.ExpectHTTPSEcho(8443, "http-echo", "offload2.haproxy", "offload2.haproxy", "/", http.StatusOK)
 }

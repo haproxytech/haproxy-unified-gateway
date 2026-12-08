@@ -15,6 +15,7 @@
 package httproutematchconditions
 
 import (
+	"net/http"
 	"path"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
@@ -66,6 +67,15 @@ func (s *MatchConditionsSuite) Test_MatchConditions() {
 	// Map goldens: conditional path value + multi-candidate listener-route.
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectMapContents("hug_http_31081", expectedMapsPath)
+
+	// Real requests: each conditional match reaches the echo backend, and the
+	// unconditional catch-all still serves everything else.
+	s.expectEcho("offload.haproxy", "/", "", "", http.Header{"Version": []string{"one"}}, http.StatusOK)
+	s.expectEcho("offload.haproxy", "/", "", "",
+		http.Header{"Version": []string{"two"}, "Color": []string{"blue"}}, http.StatusOK)
+	s.expectEcho("offload.haproxy", "/", http.MethodPost, "", nil, http.StatusOK)
+	s.expectEcho("offload.haproxy", "/", "", "animal=whale", nil, http.StatusOK)
+	s.expectEcho("offload.haproxy", "/anything", "", "", nil, http.StatusOK)
 }
 
 // Test_RegexPath verifies how a RegularExpression path reaches the regex map.
@@ -93,4 +103,10 @@ func (s *MatchConditionsSuite) Test_RegexPath() {
 		s.YamlToRouteConditions(path.Join(expectationsPath, "route-conditions.yaml")))
 
 	s.ExpectMapContents("hug_http_31081", path.Join(expectationsPath, "maps"))
+
+	// The valid alternation serves both branches; the dropped alternative does
+	// not become a catch-all.
+	s.expectEcho("regex.haproxy", "/ok/a", "", "", nil, http.StatusOK)
+	s.expectEcho("regex.haproxy", "/ok/b", "", "", nil, http.StatusOK)
+	s.expectEcho("regex.haproxy", "/x", "", "", nil, http.StatusNotFound)
 }

@@ -13,5 +13,5 @@ spec:
   - "parity.haproxy"
   rules:
   - backendRefs:
-    - name: http-echo
+    - name: http-echo-tls
       port: 443
