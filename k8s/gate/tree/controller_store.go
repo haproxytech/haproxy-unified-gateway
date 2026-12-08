@@ -166,6 +166,23 @@ func (b *ControllerStore) CheckGatewayClassExists(gwcName string) bool {
 	return ok
 }
 
+// hasManagedGatewayClass reports whether a GatewayClass with that name belongs to
+// this controller. The cluster store is asked first: the reference rebuild runs
+// before the GatewayClass builder, so a class that arrived in this cycle is only
+// visible there, and a ListenerSet seen before its class must still attach or its
+// certificateRefs are never indexed.
+//
+// When the store no longer has the class, the tree's last entry is used: during a
+// class handover the deleted class lingers in the tree for the cycle that reports
+// the parent as not accepted, which is the status a ListenerSet echoes then.
+func (b *ControllerStore) hasManagedGatewayClass(name string) bool {
+	gwc, inStore := b.ClusterStore.GatewayClasses[types.NamespacedName{Name: name}]
+	if inStore {
+		return gwc != nil && string(gwc.Spec.ControllerName) == b.ControllerName
+	}
+	return b.CheckGatewayClassExists(name)
+}
+
 // listenerFor resolves a listener key to the listener it denotes: a map lookup for
 // the Gateway, then a scan of its merged listener list for the key itself. The scan
 // is what keeps that list ordered -- the order decides which listener wins a port --

@@ -103,6 +103,25 @@ func parentGatewayKey(listenerSet *gatewayv1.ListenerSet) (client.ObjectKey, boo
 // the frontend builder both gate on it -- so what is missing there is the status,
 // which the reporting pass owns.
 func (b *ControllerStore) attachmentOfListenerSet(listenerSet *gatewayv1.ListenerSet) listenerSetAttachment {
+	return b.attachmentOfListenerSetWith(listenerSet, b.CheckGatewayClassExists)
+}
+
+// attachmentOfListenerSetForRefs is the same decision with the class read from
+// the cluster store instead of the tree. The reference rebuild runs before the
+// GatewayClass builder, so a class that arrived in this cycle is only visible
+// there; a ListenerSet seen before its class must still have its certificateRefs
+// indexed, or a contributed HTTPS listener stays bound to a port with no
+// certificate in its crt-list.
+func (b *ControllerStore) attachmentOfListenerSetForRefs(listenerSet *gatewayv1.ListenerSet) listenerSetAttachment {
+	return b.attachmentOfListenerSetWith(listenerSet, b.hasManagedGatewayClass)
+}
+
+// attachmentOfListenerSetWith shares the decision itself; classManaged is the one
+// input the two callers read from different places.
+func (b *ControllerStore) attachmentOfListenerSetWith(
+	listenerSet *gatewayv1.ListenerSet,
+	classManaged func(string) bool,
+) listenerSetAttachment {
 	if listenerSet == nil {
 		return attachmentUnreported
 	}
@@ -116,7 +135,7 @@ func (b *ControllerStore) attachmentOfListenerSet(listenerSet *gatewayv1.Listene
 	if !inStore || parentGw == nil {
 		return attachmentUnreported
 	}
-	if !b.CheckGatewayClassExists(string(parentGw.Spec.GatewayClassName)) {
+	if !classManaged(string(parentGw.Spec.GatewayClassName)) {
 		return attachmentUnreported
 	}
 

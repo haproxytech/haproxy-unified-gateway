@@ -139,19 +139,26 @@ func TestIsListenerSetNamespaceAllowed(t *testing.T) {
 func TestAttachmentOfListenerSet(t *testing.T) {
 	gwKey := client.ObjectKey{Namespace: "infra", Name: "gw"}
 
+	const controllerName = "gate.haproxy.org/hug"
 	newStore := func(gw *gatewayv1.Gateway, classes ...string) *ControllerStore {
 		gatewayClasses := map[types.NamespacedName]*GatewayClass{}
+		storeClasses := map[types.NamespacedName]*gatewayv1.GatewayClass{}
 		for _, name := range classes {
 			gatewayClasses[types.NamespacedName{Name: name}] = &GatewayClass{}
+			storeClasses[types.NamespacedName{Name: name}] = &gatewayv1.GatewayClass{
+				Spec: gatewayv1.GatewayClassSpec{ControllerName: controllerName},
+			}
 		}
 		gateways := map[types.NamespacedName]*gatewayv1.Gateway{}
 		if gw != nil {
 			gateways[gwKey] = gw
 		}
 		return &ControllerStore{
+			ControllerName: controllerName,
 			ClusterStore: &store.ClusterStore{
-				Gateways:   gateways,
-				Namespaces: map[types.NamespacedName]*v1.Namespace{},
+				Gateways:       gateways,
+				GatewayClasses: storeClasses,
+				Namespaces:     map[types.NamespacedName]*v1.Namespace{},
 			},
 			GateTree: &GateTree{GatewayClasses: gatewayClasses},
 		}
