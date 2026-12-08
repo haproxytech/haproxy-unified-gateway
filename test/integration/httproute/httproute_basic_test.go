@@ -16,10 +16,12 @@
 package httproute
 
 import (
+	"net/http"
 	"path"
 	"testing"
 	"time"
 
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"github.com/stretchr/testify/suite"
 )
@@ -73,6 +75,30 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_OK() {
 
 	// For FE https
 	s.ExpectMapContents(mapFilePath2, expectedMapsPath)
+
+	// Real traffic on both listeners: the host selects the route, the path reaches
+	// the echo backend, and another host on the same listener stays 404. The
+	// backend starts after the static backend expectation, which compares the
+	// config without its (now dynamic) server entries.
+	s.StartLocalBackend(httpclient.LocalBackendOpts{
+		ServiceName: "http-echo",
+		Handler:     httpclient.Echo("http-echo"),
+	})
+	echoBackend := func(r httpclient.Response) bool {
+		var got httpclient.EchoResponse
+		return r.JSON(&got) == nil &&
+			got.Backend == "http-echo" &&
+			got.Host == "example.haproxy"
+	}
+	httpClient := s.NewHTTPClient(8080)
+	s.ExpectHTTP(httpClient, httpclient.Request{Method: http.MethodGet, Host: "example.haproxy", Path: "/path1/child"},
+		httpclient.Expectation{Status: http.StatusOK, Check: echoBackend})
+	s.ExpectHTTP(httpClient, httpclient.Request{Method: http.MethodGet, Host: "other.haproxy", Path: "/path1"},
+		httpclient.Expectation{Status: http.StatusNotFound})
+
+	http2Client := s.NewHTTPClient(8088)
+	s.ExpectHTTP(http2Client, httpclient.Request{Method: http.MethodGet, Host: "example.haproxy", Path: "/path1"},
+		httpclient.Expectation{Status: http.StatusOK, Check: echoBackend})
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_1_parent_not_allowed() {
@@ -99,6 +125,11 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_1_parent_not_allowed() {
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	// For FE http
 	s.ExpectMapContents(mapFilePath1, expectedMapsPath)
+
+	// The parent the listener refuses does not cost the route its allowed
+	// listener: the rule is still served on the one that accepted it.
+	s.startEchoBackends("http-echo")
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path1", http.StatusOK)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_no_matching_parent() {
@@ -126,6 +157,11 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_no_matching_parent() {
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	// For FE http
 	s.ExpectMapContents(mapFilePath, expectedMapsPath)
+
+	// The parentRef naming a listener that does not exist is not attached, and
+	// the route is still served on the listener it does name.
+	s.startEchoBackends("http-echo")
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path1", http.StatusOK)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_AttachedRoutes() {
@@ -137,6 +173,7 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_AttachedRoutes() {
 	manifests := []string{"gatewayclass.yaml", "gateway.yaml", "http-echo.yaml", "route.yaml"}
 	s.CreateFixtures(fixturePath, manifests)
 	defer s.CleanupFixturesCheckMapFiles(fixturePath, manifests, []string{mapFilePath})
+	s.startEchoBackends("http-echo")
 
 	// Expected Conditions
 	expectationsPath := path.Join(fixturePath, "expectations")
@@ -155,6 +192,11 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_AttachedRoutes() {
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFilePath, expectedMapsPath)
 
+	// Only the first route is attached, so its path is served and the second
+	// route's path has no map entry yet.
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path1", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path2", http.StatusNotFound)
+
 	// 2- Now create a 2nd route
 	s.CreateFixtures(fixturePath, []string{"route-2.yaml"})
 	expectedCondPath = path.Join(expectationsPath, "route-conditions-2.yaml")
@@ -166,12 +208,14 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_AttachedRoutes() {
 	// Check AttachedRoutes on Gateway status
 	s.expectAttachedRoute(s.IntTest().Ctx, s.IntTest().Namespace, "gateway", "http", 2) // Now 2 routes are attached
 	s.expectAttachedRoute(s.IntTest().Ctx, s.IntTest().Namespace, "gateway", "http2", 1)
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path2", http.StatusOK)
 
 	// 3- Delete the route "route-echo-2"
 	s.CleanupFixtures(fixturePath, []string{"route-2.yaml"})
 
 	s.expectAttachedRoute(s.IntTest().Ctx, s.IntTest().Namespace, "gateway", "http", 1) // Now back to 1 route attached
 	s.expectAttachedRoute(s.IntTest().Ctx, s.IntTest().Namespace, "gateway", "http2", 1)
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path2", http.StatusNotFound)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_KO_ResolvedRefs() {
@@ -199,6 +243,10 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_KO_ResolvedRefs() {
 	// Check Maps
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	// The Service the backendRef names does not exist, so no rule is rendered
+	// and the host's path prefix stays unmatched.
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path1", http.StatusNotFound)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_OK_Multiple_Listeners_One_Gateway() {
@@ -235,6 +283,12 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_OK_Multiple_Listeners_One_Gateway() 
 
 	// For FE https
 	s.ExpectMapContents(mapFilePath2, expectedMapsPath)
+
+	// The parentRef names the Gateway without a sectionName, so the route is
+	// attached to and served by both of its listeners.
+	s.startEchoBackends("http-echo")
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path1", http.StatusOK)
+	s.ExpectHTTPEcho(8088, "http-echo", routeHost, "/path1", http.StatusOK)
 }
 
 // Test_HTTPRoute_OK_No_reload_When_Modification_Only_Affect_Maps check that if we change a route and it's only affects
@@ -281,6 +335,12 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_OK_No_reload_When_Modification_Only_
 
 	// check Server
 	s.ExpectServers(backendName, []string{})
+
+	// The route is in the path map but the backend has no server, so a request
+	// matched by the map answers 503 rather than 404. This is the data-plane
+	// side of the map-only edit the case is about; the fixture endpoints are
+	// not reachable on purpose, so no echo backend can be attached here.
+	s.ExpectHTTPEcho(8080, "http-echo", routeHost, "/path1", http.StatusServiceUnavailable)
 
 	// From now we should not have any reloads
 	oldPid := s.WaitForNoReloadsAnyMore(10*time.Second, 2*time.Second)

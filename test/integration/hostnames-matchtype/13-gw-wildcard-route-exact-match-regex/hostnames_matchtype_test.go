@@ -15,6 +15,7 @@
 package hostnames_matchtype13
 
 import (
+	"net/http"
 	"path"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
@@ -26,6 +27,7 @@ func (s *HostnamesMatchtypeSuite13) Test_13_Wildcard_Route_Exact_Match_Regex() {
 
 	fixturePath := path.Join(fixtureDirPath, fixtureDir)
 	s.CreateFixtures(fixturePath, nil)
+	s.ExpectHTTPEcho(31081, "http-echo", "offload.haproxy", "/api/foo", http.StatusOK)
 	mapFilePath1 := "hug_http_31081"
 	mapFilePath2 := "hug_https_31444"
 	defer s.CleanupFixturesCheckMapFiles(fixturePath, nil, []string{mapFilePath1, mapFilePath2})

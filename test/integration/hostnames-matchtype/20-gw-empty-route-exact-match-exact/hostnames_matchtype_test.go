@@ -15,6 +15,7 @@
 package hostnames_matchtype20
 
 import (
+	"net/http"
 	"path"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
@@ -26,6 +27,7 @@ func (s *HostnamesMatchtypeSuite20) Test_20_Empty_Route_Exact_Match_Exact() {
 
 	fixturePath := path.Join(fixtureDirPath, fixtureDir)
 	s.CreateFixtures(fixturePath, nil)
+	s.ExpectHTTPEcho(31081, "http-echo", "offload.haproxy", "/api/", http.StatusOK)
 	mapFilePath1 := "hug_http_31081"
 	mapFilePath2 := "hug_https_31444"
 	defer s.CleanupFixturesCheckMapFiles(fixturePath, nil, []string{mapFilePath1, mapFilePath2})

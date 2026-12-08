@@ -16,8 +16,10 @@
 package httproute
 
 import (
+	"net/http"
 	"path"
 
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 )
 
@@ -40,14 +42,36 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_BackendCRD_trust() {
 	expectationsPath := path.Join(fixturePath, "expectations")
 	expectedBackends := []string{"hug_e2e-tests-httproute_http-echo_80_ef84fba452b3f62faf235c47b46c1e54"}
 
+	echoHeader := func(r httpclient.Response) (string, bool) {
+		var got httpclient.EchoResponse
+		if r.JSON(&got) != nil || got.Backend != "http-echo" || got.Host != routeHost || got.Path != "/" {
+			return "", false
+		}
+		return http.Header(got.Headers).Get("X-Haproxy-Current-Date"), true
+	}
+	client := s.NewHTTPClient(8080)
+	request := httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/"}
+
 	// Untrusted: the header rules of the Backend CR are dropped.
 	s.ExpectBackends(s.IntTest().Ctx, path.Join(expectationsPath, "backends-untrusted"), expectedBackends)
 
 	removeTrust := s.trustBackendCRs()
 	s.ExpectBackends(s.IntTest().Ctx, path.Join(expectationsPath, "backends"), expectedBackends)
 
+	// Both static expectations ran before the backend existed, so they compare
+	// the config without dynamic server entries. From here the header rule is
+	// observed on real requests.
+	s.startEchoBackends("http-echo")
+	s.ExpectHTTP(client, request, httpclient.Expectation{Status: http.StatusOK, Check: func(r httpclient.Response) bool {
+		header, ok := echoHeader(r)
+		return ok && header != ""
+	}})
+
 	removeTrust()
-	s.ExpectBackends(s.IntTest().Ctx, path.Join(expectationsPath, "backends-untrusted"), expectedBackends)
+	s.ExpectHTTP(client, request, httpclient.Expectation{Status: http.StatusOK, Check: func(r httpclient.Response) bool {
+		header, ok := echoHeader(r)
+		return ok && header == ""
+	}})
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_BackendCRD_basic() {
@@ -80,6 +104,18 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_BackendCRD_basic() {
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	// The trusted Backend CR's add-header rule runs on the way to the backend.
+	s.startEchoBackends("http-echo")
+	want := echoFromAny(routeHost, "/", "http-echo")
+	want.Check = func(r httpclient.Response) bool {
+		var got httpclient.EchoResponse
+		return r.JSON(&got) == nil &&
+			got.Backend == "http-echo" &&
+			http.Header(got.Headers).Get("X-Haproxy-Current-Date") != ""
+	}
+	s.ExpectHTTP(s.NewHTTPClient(8080),
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/"}, want)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_BackendCRD_extended() {
@@ -112,4 +148,17 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_BackendCRD_extended() {
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	// The second Backend CR is the one merged here; its rule adds X-Environment
+	// to the request, which is what the echo reports back.
+	s.startEchoBackends("http-echo")
+	want := echoFromAny(routeHost, "/", "http-echo")
+	want.Check = func(r httpclient.Response) bool {
+		var got httpclient.EchoResponse
+		return r.JSON(&got) == nil &&
+			got.Backend == "http-echo" &&
+			http.Header(got.Headers).Get("X-Environment") == "Staging"
+	}
+	s.ExpectHTTP(s.NewHTTPClient(8080),
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/"}, want)
 }

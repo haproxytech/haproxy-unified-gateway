@@ -16,9 +16,12 @@
 package httproute
 
 import (
+	"net/http"
 	"path"
+	"strings"
 	"time"
 
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	v1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,6 +57,17 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route() {
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	// /route1 is weighted between the two backends, so either answers; /route3
+	// has its own backend, and a path no rule matches is not routed at all.
+	// The backends start after the static expectations, which compare the
+	// config without its (now dynamic) server entries.
+	s.startEchoBackends("http-echo-1", "http-echo-2", "http-echo-3")
+	s.ExpectHTTP(s.NewHTTPClient(8080),
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/route1"},
+		echoFromAny(routeHost, "/route1", "http-echo-1", "http-echo-2"))
+	s.ExpectHTTPEcho(8080, "http-echo-3", routeHost, "/route3", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/route2", http.StatusNotFound)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter() {
@@ -88,6 +102,12 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter() {
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	s.startEchoBackends("http-echo-1", "http-echo-2", "http-echo-3")
+	s.ExpectHTTP(s.NewHTTPClient(8080),
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/route1"},
+		echoFromAny(routeHost, "/route1", "http-echo-1", "http-echo-2"))
+	s.ExpectHTTPEcho(8080, "http-echo-3", routeHost, "/route3", http.StatusOK)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_response_header_filter() {
@@ -116,6 +136,12 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_response_header_filt
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	s.startEchoBackends("http-echo-1")
+	want := echoFromAny(routeHost, "/route1", "http-echo-1")
+	want.Header = map[string]string{"X-Custom-Response": "hello"}
+	s.ExpectHTTP(s.NewHTTPClient(8080),
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/route1"}, want)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_url_rewrite() {
@@ -144,6 +170,13 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_url_rewrite() {
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	// The request matches /route1 but reaches the backend with the rewritten
+	// path, which is what the echo reports back.
+	s.startEchoBackends("http-echo-1")
+	s.ExpectHTTP(s.NewHTTPClient(8080),
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/route1"},
+		echoFromAny(routeHost, "/new-path", "http-echo-1"))
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_redirect() {
@@ -172,6 +205,22 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_redirect() {
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	httpClient := s.NewHTTPClient(8080)
+	s.ExpectHTTP(httpClient,
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/route1"},
+		httpclient.Expectation{Status: http.StatusMovedPermanently, Check: func(r httpclient.Response) bool {
+			location := r.Header.Get("Location")
+			return strings.HasPrefix(location, "https://example.haproxy") &&
+				strings.HasSuffix(location, "/route1")
+		}})
+	s.ExpectHTTP(httpClient,
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/route2"},
+		httpclient.Expectation{Status: http.StatusMovedPermanently, Check: func(r httpclient.Response) bool {
+			location := r.Header.Get("Location")
+			return strings.Contains(location, "//example.org") &&
+				strings.HasSuffix(location, "/route2")
+		}})
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_cors() {
@@ -200,6 +249,31 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_cors() {
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	s.startEchoBackends("http-echo-1")
+	origin := "http://example.haproxy"
+	httpClient := s.NewHTTPClient(8080)
+	s.ExpectHTTP(httpClient,
+		httpclient.Request{Method: http.MethodOptions, Host: routeHost, Path: "/route1", Header: http.Header{
+			"Origin":                        {origin},
+			"Access-Control-Request-Method": {"GET"},
+		}},
+		httpclient.Expectation{Status: http.StatusNoContent, Header: map[string]string{
+			"Access-Control-Allow-Origin":   origin,
+			"Access-Control-Allow-Methods":  "GET, POST",
+			"Access-Control-Allow-Headers":  "Content-Type, Authorization",
+			"Access-Control-Expose-Headers": "X-Request-Id",
+			"Access-Control-Max-Age":        "3600",
+		}})
+	want := echoFromAny(routeHost, "/route1", "http-echo-1")
+	want.Header = map[string]string{
+		"Access-Control-Allow-Origin":   origin,
+		"Access-Control-Expose-Headers": "X-Request-Id",
+	}
+	s.ExpectHTTP(httpClient,
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/route1", Header: http.Header{
+			"Origin": {origin},
+		}}, want)
 }
 
 // Not implement
@@ -231,6 +305,10 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter_ko_cross_leve
 
 	httpRouteName := "route-echo-1"
 	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, httpRouteName, expectedConditions)
+
+	// The rule mixes a rule-level and a backendRef-level filter, so the whole
+	// route is rejected and nothing is routed.
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/route1", http.StatusNotFound)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter_ko_partial() {
@@ -239,6 +317,7 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter_ko_partial() 
 	fixturePath := path.Join(fixtureDirPath, fixtureDir, "1_route_filter_ko_partial")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
+	s.startEchoBackends("http-echo-1")
 
 	expectationsPath := path.Join(fixturePath, "expectations")
 	expectedCondPath := path.Join(expectationsPath, "route-conditions.yaml")
@@ -246,6 +325,10 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter_ko_partial() 
 
 	httpRouteName := "route-echo-1"
 	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, httpRouteName, expectedConditions)
+
+	// Only the invalid rule is dropped: /valid is served, /invalid is not.
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/valid", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/invalid", http.StatusNotFound)
 }
 
 // A filter value that would add lines to the shared configuration drops its
@@ -256,6 +339,7 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter_ko_unsafe_val
 	fixturePath := path.Join(fixtureDirPath, fixtureDir, "1_route_filter_ko_unsafe_value")
 	s.CreateFixtures(fixturePath, nil)
 	defer s.CleanupFixtures(fixturePath, nil)
+	s.startEchoBackends("http-echo-1")
 
 	expectationsPath := path.Join(fixturePath, "expectations")
 	expectedCondPath := path.Join(expectationsPath, "route-conditions.yaml")
@@ -287,6 +371,19 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter_ko_unsafe_val
 	}, 30*time.Second, 200*time.Millisecond)
 	s.False(unsafeRendered, "the unsafe rule must not be rendered")
 	s.Equal([]string{`'%%[env(HOME)] is not evaluated'`}, literal)
+
+	// The valid rule reaches the backend, and its header is a literal: the
+	// sample expression was escaped, not expanded.
+	want := echoFromAny(routeHost, "/valid", "http-echo-1")
+	want.Check = func(r httpclient.Response) bool {
+		var got httpclient.EchoResponse
+		return r.JSON(&got) == nil &&
+			got.Backend == "http-echo-1" &&
+			http.Header(got.Headers).Get("X-Literal") == "%[env(HOME)] is not evaluated"
+	}
+	s.ExpectHTTP(s.NewHTTPClient(8080),
+		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/valid"}, want)
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/invalid", http.StatusNotFound)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter_ko_all_rules_invalid() {
@@ -302,6 +399,10 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_filter_ko_all_rules_
 
 	httpRouteName := "route-echo-1"
 	s.expectConditionsUpdated(s.IntTest().Ctx, s.IntTest().Namespace, httpRouteName, expectedConditions)
+
+	// Every rule is invalid, so nothing of the route is served.
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/route1", http.StatusNotFound)
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/route2", http.StatusNotFound)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_dynamic_delete_1_backend() {
@@ -349,6 +450,14 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_dynamic_delete_1_bac
 	// Check Maps
 	expectedMapsPath = path.Join(expectedMapsPath, "v2")
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	// http-echo-2 is gone from the route, so /route1 now always reaches
+	// http-echo-1, and the untouched /route3 still reaches http-echo-3. The
+	// backends start after the static expectations, which compare the config
+	// without its (now dynamic) server entries.
+	s.startEchoBackends("http-echo-1", "http-echo-3")
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/route1", http.StatusOK)
+	s.ExpectHTTPEcho(8080, "http-echo-3", routeHost, "/route3", http.StatusOK)
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_1_backend_dynamic_delete_service() {
@@ -381,6 +490,12 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_1_backend_dynamic_de
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFileRelativePath, expectedMapsPath)
+
+	// While the Service exists, the route reaches its backend. The backend
+	// starts after the static expectation, which compares the config without
+	// its (now dynamic) server entries.
+	s.startEchoBackends("http-echo-1")
+	s.ExpectHTTPEcho(8080, "http-echo-1", routeHost, "/route1", http.StatusOK)
 
 	// Now remove the Service http-echo-1
 	// Backend hug_e2e-tests-httproute_http-echo-1_80__ should be deleted

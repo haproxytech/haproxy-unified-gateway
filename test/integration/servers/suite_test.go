@@ -32,6 +32,7 @@ func TestServersSuite(t *testing.T) {
 
 func (s *ServersSuite) SetupSuite() {
 	s.BaseSuite.SetupSuite("", 0)
+	s.ExemptHTTPAll("asserts EndpointSlice-driven server entries, not HTTP routing")
 }
 
 func (s *ServersSuite) TearDownSuite() {
