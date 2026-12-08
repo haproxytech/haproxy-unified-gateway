@@ -568,11 +568,15 @@ func (b *RouteMgrImpl) writeMaps() error {
 	return errs.Result()
 }
 
-// runtimeMapSync updates the runtime maps through runtime API
+// runtimeMapSync updates the runtime maps through runtime API. A map whose
+// id cannot be resolved and an entry whose command fails do not stop the
+// pass: errors are accumulated, so one poisoned entry cannot starve the
+// entries behind it, and the caller receives everything at the end.
 func (b *RouteMgrImpl) runtimeMapSync() error {
 	mapsStorage := b.topManager.params.mapsStorage
 	runtimeClient := b.topManager.haproxyClient.RuntimeClient()
 
+	var errs utils.Errors
 	for _, mapFiles := range mapsStorage.GetMaps() {
 		for _, mapData := range mapFiles {
 			if len(mapData.Entries) == 0 {
@@ -586,81 +590,93 @@ func (b *RouteMgrImpl) runtimeMapSync() error {
 					logging.LogAttrMapFilePath(mapData.Path.FileName),
 					logging.LogAttrError(err),
 				)
-				return err
+				errs.Add(err)
+				continue
 			}
 			if mapID == "" {
 				b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "map [runtime] skipping as mapID is empty", slog.String("map", mapData.Path.FileName))
 				continue
 			}
-			for entryKey, entryValue := range mapData.Entries {
-				key := escapeSlashForRuntime(entryKey.Hostname)
-				if entryKey.Path != "" {
-					key += escapeSlashForRuntime(entryKey.Path)
-				}
-				routeValue := mapData.BuildValue(entryValue.DesiredValue)
-				// The CLI splits on whitespace, same framing as the map file.
-				if maps.IsUnsafeEntry(entryKey.Hostname+entryKey.Path, routeValue) {
-					b.topManager.logger.LogAttrs(context.Background(), slog.LevelError,
-						"map [runtime] entry skipped: separator in key or value",
-						slog.String("map", mapData.Path.FileName), slog.String("key", key))
-					continue
-				}
-				// if routeValue is empty, delete the entry
-				if routeValue == "" {
-					b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Deleting map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
-					err := rawMapCommand(runtimeClient.ExecuteRaw, "del map "+mapID+" "+key)
-					if err != nil {
-						metrics.MapStorageOperations.WithLabelValues("runtime_delete", "error").Inc()
-						b.topManager.logger.LogAttrs(
-							context.Background(), slog.LevelError,
-							"[failure] Deleting map [runtime] entry",
-							logging.LogAttrMapFilePath(mapData.Path.FileName),
-							slog.String("key", key),
-							logging.LogAttrError(err),
-						)
-						return err
-					}
-					metrics.MapStorageOperations.WithLabelValues("runtime_delete", "ok").Inc()
-					b.topManager.logger.LogAttrs(
-						context.Background(), slog.LevelInfo,
-						"[success] Deleting map [runtime] entry",
-						logging.LogAttrMapFilePath(mapData.Path.FileName),
-						slog.String("key", key),
-					)
-					continue
-				}
-				// else update the entry
-				b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Set map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
-
-				value := escapeValueForRuntime(routeValue)
-				err := rawMapCommand(runtimeClient.ExecuteRaw, "set map "+mapID+" "+key+" "+value)
-				if err != nil {
-					if strings.Contains(err.Error(), "entry not found") {
-						err = rawMapCommand(runtimeClient.ExecuteRaw, "add map "+mapID+" "+key+" "+value)
-					}
-					if err != nil {
-						metrics.MapStorageOperations.WithLabelValues("runtime_set", "error").Inc()
-						b.topManager.logger.LogAttrs(
-							context.Background(), slog.LevelError,
-							"[failure] Set map [runtime] entry",
-							slog.String("map", mapData.Path.FileName),
-							slog.String("key", key),
-							logging.LogAttrError(err),
-						)
-						return err
-					}
-				}
-				metrics.MapStorageOperations.WithLabelValues("runtime_set", "ok").Inc()
-				b.topManager.logger.LogAttrs(
-					context.Background(), slog.LevelDebug,
-					"[success] Set map [runtime] entry",
-					slog.String("map", mapData.Path.FileName),
-					slog.String("key", key),
-				)
-			}
+			errs.Add(b.syncMapFile(runtimeClient.ExecuteRaw, mapID, mapData))
 		}
 	}
-	return nil
+	return errs.Result()
+}
+
+// syncMapFile pushes every entry of one map through the runtime API,
+// accumulating per-entry errors: a map is only as poisoned as its own bad
+// entries, and the entries after a failing one must still be attempted.
+func (b *RouteMgrImpl) syncMapFile(exec rawExecutor, mapID string, mapData *maps.MapFileState) error {
+	var errs utils.Errors
+	for entryKey, entryValue := range mapData.Entries {
+		key := escapeSlashForRuntime(entryKey.Hostname)
+		if entryKey.Path != "" {
+			key += escapeSlashForRuntime(entryKey.Path)
+		}
+		routeValue := mapData.BuildValue(entryValue.DesiredValue)
+		// The CLI splits on whitespace, same framing as the map file.
+		if maps.IsUnsafeEntry(entryKey.Hostname+entryKey.Path, routeValue) {
+			b.topManager.logger.LogAttrs(context.Background(), slog.LevelError,
+				"map [runtime] entry skipped: separator in key or value",
+				slog.String("map", mapData.Path.FileName), slog.String("key", key))
+			continue
+		}
+		// if routeValue is empty, delete the entry
+		if routeValue == "" {
+			b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Deleting map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
+			err := rawMapCommand(exec, "del map "+mapID+" "+key)
+			if err != nil {
+				metrics.MapStorageOperations.WithLabelValues("runtime_delete", "error").Inc()
+				b.topManager.logger.LogAttrs(
+					context.Background(), slog.LevelError,
+					"[failure] Deleting map [runtime] entry",
+					logging.LogAttrMapFilePath(mapData.Path.FileName),
+					slog.String("key", key),
+					logging.LogAttrError(err),
+				)
+				errs.Add(err)
+				continue
+			}
+			metrics.MapStorageOperations.WithLabelValues("runtime_delete", "ok").Inc()
+			b.topManager.logger.LogAttrs(
+				context.Background(), slog.LevelInfo,
+				"[success] Deleting map [runtime] entry",
+				logging.LogAttrMapFilePath(mapData.Path.FileName),
+				slog.String("key", key),
+			)
+			continue
+		}
+		// else update the entry
+		b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Set map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
+
+		value := escapeValueForRuntime(routeValue)
+		err := rawMapCommand(exec, "set map "+mapID+" "+key+" "+value)
+		if err != nil {
+			if strings.Contains(err.Error(), "entry not found") {
+				err = rawMapCommand(exec, "add map "+mapID+" "+key+" "+value)
+			}
+			if err != nil {
+				metrics.MapStorageOperations.WithLabelValues("runtime_set", "error").Inc()
+				b.topManager.logger.LogAttrs(
+					context.Background(), slog.LevelError,
+					"[failure] Set map [runtime] entry",
+					slog.String("map", mapData.Path.FileName),
+					slog.String("key", key),
+					logging.LogAttrError(err),
+				)
+				errs.Add(err)
+				continue
+			}
+		}
+		metrics.MapStorageOperations.WithLabelValues("runtime_set", "ok").Inc()
+		b.topManager.logger.LogAttrs(
+			context.Background(), slog.LevelDebug,
+			"[success] Set map [runtime] entry",
+			slog.String("map", mapData.Path.FileName),
+			slog.String("key", key),
+		)
+	}
+	return errs.Result()
 }
 
 func (b *RouteMgrImpl) getMapID(fullPath string) (string, error) {

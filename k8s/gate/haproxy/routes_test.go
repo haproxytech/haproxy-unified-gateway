@@ -2,6 +2,8 @@ package haproxy
 
 import (
 	"errors"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -376,5 +378,50 @@ func TestRawMapCommand(t *testing.T) {
 				t.Errorf("rawMapCommand() = %q, want the command in the error", err)
 			}
 		})
+	}
+}
+
+// One failing map entry must not stop the pass: the entries after it are
+// still pushed, and every failure is reported. A return-on-error here is
+// what turned a single poisoned entry into collateral 404s for the innocent
+// routes sharing its batch.
+func TestSyncMapFileAccumulatesErrors(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := &RouteMgrImpl{
+		topManager: &HaproxyConfMgrImpl{logger: logger},
+	}
+	one := int32(1)
+	entries := map[maps.EntryKey]*maps.EntryValue{}
+	for _, hostname := range []string{"l1/a", "l1/b", "l1/c"} {
+		entries[maps.EntryKey{Hostname: hostname}] = &maps.EntryValue{
+			DesiredValue: map[string]*maps.WeightedValue{
+				"be1": {ValueName: "be1", Weight: &one},
+			},
+		}
+	}
+	mapFile := maps.NewMapFileState(t.TempDir(), "listener_route_wildcard_match.map", logger)
+	mapFile.Entries = entries
+
+	var commands []string
+	exec := func(command string) (string, error) {
+		commands = append(commands, command)
+		// Not "entry not found": the set→add fallback must not fire, so
+		// each entry accounts for exactly one command.
+		return "[2]: socket is broken", nil
+	}
+
+	err := mgr.syncMapFile(exec, "#9", mapFile)
+
+	if err == nil {
+		t.Fatal("syncMapFile() = nil, want the accumulated failures")
+	}
+	for _, hostname := range []string{"l1/a", "l1/b", "l1/c"} {
+		if !strings.Contains(err.Error(), hostname) {
+			t.Errorf("syncMapFile() error misses the %q entry: %q", hostname, err)
+		}
+	}
+	if len(commands) != len(entries) {
+		t.Errorf("executor ran %d commands, want %d: the entries after the first failure were never attempted: %v",
+			len(commands), len(entries), commands)
 	}
 }
