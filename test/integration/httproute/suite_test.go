@@ -16,8 +16,11 @@ package httproute
 
 import (
 	"context"
+	"net/http"
+	"slices"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
 	rc "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/routes"
@@ -32,6 +35,9 @@ type HTTPRouteSuite struct {
 
 // hugConfNamespace is where the controller under test watches its HugConf.
 const hugConfNamespace = "test"
+
+// routeHost is the hostname every fixture route matches.
+const routeHost = "example.haproxy"
 
 func (s *HTTPRouteSuite) SetupSuite() {
 	s.BaseSuite.SetupSuite("", 0)
@@ -89,5 +95,31 @@ func (s *HTTPRouteSuite) expectAttachedRoute(ctx context.Context, namespace, gwN
 		return false
 	}) {
 		s.T().Fatal("AttachedRoutes not correct")
+	}
+}
+
+// startEchoBackends publishes a local backend for each named Service, so the
+// route under test reaches a server that names itself in the response.
+func (s *HTTPRouteTestSuite) startEchoBackends(names ...string) {
+	for _, name := range names {
+		s.StartLocalBackend(httpclient.LocalBackendOpts{
+			ServiceName: name,
+			Handler:     httpclient.Echo(name),
+		})
+	}
+}
+
+// echoFromAny matches a 200 that reached one of the named backends for host at
+// path. A weighted rule distributes between backends, so any of them is valid.
+func echoFromAny(host, path string, backends ...string) httpclient.Expectation {
+	return httpclient.Expectation{
+		Status: http.StatusOK,
+		Check: func(r httpclient.Response) bool {
+			var got httpclient.EchoResponse
+			return r.JSON(&got) == nil &&
+				slices.Contains(backends, got.Backend) &&
+				got.Host == host &&
+				got.Path == path
+		},
 	}
 }

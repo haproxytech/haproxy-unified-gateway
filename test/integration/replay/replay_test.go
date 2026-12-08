@@ -16,13 +16,14 @@ package replay
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
-	truntime "github.com/haproxytech/haproxy-unified-gateway/test/integration/runtime"
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 )
 
@@ -43,7 +44,22 @@ import (
 func (s *ReplaySuite) Test_Replay_CorrectionAfterARefusedConfiguration() {
 	fixturePath := path.Join(utils.GetCRDFixturePath(), "1-refused-log-format")
 
-	workerPIDBefore := s.haproxyWorkerPID()
+	// A route and a backend, so "the worker serving traffic" is observed rather
+	// than inferred: every step that claims not to disturb the worker also
+	// checks that it still answers.
+	routeManifests := []string{"gatewayclass.yaml", "gateway.yaml", "http-echo.yaml", "httproute.yaml"}
+	s.CreateFixtures(fixturePath, routeManifests)
+	defer s.CleanupFixtures(fixturePath, routeManifests)
+	s.StartLocalBackend(httpclient.LocalBackendOpts{
+		ServiceName: "http-echo",
+		Handler:     httpclient.Echo("http-echo"),
+	})
+	s.ExpectHTTPEcho(8080, "http-echo", "replay.haproxy", "/", http.StatusOK)
+
+	// Let the route's own programming settle. The helper returns only after a
+	// stable window without reloads, and hands back the worker PID the refusal
+	// must then leave alone.
+	workerPIDBefore := s.WaitForNoReloadsAnyMore(10*time.Second, 2*time.Second)
 	rejectedTransactionsBefore := s.rejectedTransactions()
 
 	s.CreateFixturesInNamespace(fixturePath, hugConfNamespace, []string{"defaults-refused.yaml"})
@@ -56,8 +72,10 @@ func (s *ReplaySuite) Test_Replay_CorrectionAfterARefusedConfiguration() {
 	}, 6*time.Second, 200*time.Millisecond,
 		"the refused configuration was committed, so the case did not produce the failure it is built on")
 
-	// A refused apply must not disturb the worker serving traffic.
+	// A refused apply must not disturb the worker serving traffic: same worker,
+	// and the route it already had still answers.
 	s.ConsistentlyNoReload(workerPIDBefore, 3*time.Second)
+	s.ExpectHTTPEcho(8080, "http-echo", "replay.haproxy", "/", http.StatusOK)
 
 	// No event follows the refusal: the controller has to come back to the cycle on
 	// its own. Each retry is a transaction of its own, so the rejected ones pile up
@@ -67,11 +85,16 @@ func (s *ReplaySuite) Test_Replay_CorrectionAfterARefusedConfiguration() {
 	}, 60*time.Second, time.Second,
 		"the refused cycle was never retried without a new event: a cluster that stopped changing would keep the failure")
 
+	// The refusals are persistent, not a single failed attempt, and the route is
+	// still served while they repeat.
+	s.ExpectHTTPEcho(8080, "http-echo", "replay.haproxy", "/", http.StatusOK)
+
 	// Step 2: the correction, and nothing else.
 	s.CreateFixturesInNamespace(fixturePath, hugConfNamespace, []string{"defaults-corrected.yaml"})
 
 	s.expectLogFormatInConfigurationFile(correctedLogFormat,
 		"the correction never reached the configuration: the failed cycle kept it from being applied")
+	s.ExpectHTTPEcho(8080, "http-echo", "replay.haproxy", "/", http.StatusOK)
 }
 
 // rejectedTransactions counts the transactions client-native rejected, which is one
@@ -84,14 +107,6 @@ func (s *ReplaySuite) rejectedTransactions() int {
 	}
 
 	return len(entries)
-}
-
-// haproxyWorkerPID returns the pid of the worker HAProxy is currently running.
-func (s *ReplaySuite) haproxyWorkerPID() string {
-	info, err := truntime.GetGlobalHAProxyInfo(s.IntTest().RuntimeSocketPath)
-	s.Require().NoError(err, "cannot read the HAProxy worker pid")
-
-	return info.Pid
 }
 
 // committedConfigurationContains reports whether the committed configuration

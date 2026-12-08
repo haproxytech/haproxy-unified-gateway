@@ -28,11 +28,13 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer" // Standard Kubernetes scheme
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/yaml"
 )
 
 type RuntimeYamlParams struct {
@@ -60,26 +62,23 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-// CreateRuntimeObjectsFromYAMLFiles reads YAML files, decodes them into Kubernetes objects,
-// and creates them using the provided client.
-// It handles multi-document YAML files (separated by "---").
-func CreateRuntimeObjectsFromYAMLFiles(params RuntimeYamlParams) error {
-	logger := log.FromContext(params.Ctx)
-
-	files, err := os.ReadDir(params.Dir)
+// manifestFileList lists the manifests a fixture directory applies, including
+// the version-specific ones under gwapi_specific/<GWAPI_VERSION>.
+func manifestFileList(dir string) (map[string]string, error) {
+	files, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	gwAPIVersion := os.Getenv("GWAPI_VERSION")
 	var filesSpecific []os.DirEntry
 	if gwAPIVersion != "" {
 		gwAPIVersion = "v" + gwAPIVersion
 		var errSpec error
-		filesSpecific, errSpec = os.ReadDir(path.Join(params.Dir, "gwapi_specific", gwAPIVersion))
+		filesSpecific, errSpec = os.ReadDir(path.Join(dir, "gwapi_specific", gwAPIVersion))
 		if errSpec != nil {
 			_, pathError := errors.AsType[*fs.PathError](errSpec)
 			if !pathError {
-				return errSpec
+				return nil, errSpec
 			}
 		}
 	}
@@ -88,15 +87,68 @@ func CreateRuntimeObjectsFromYAMLFiles(params RuntimeYamlParams) error {
 		if filePath.IsDir() {
 			continue // Skip directories
 		}
-		fullPath := filepath.Join(params.Dir, filePath.Name())
+		fullPath := filepath.Join(dir, filePath.Name())
 		fileList[filePath.Name()] = fullPath
 	}
 	for _, filePath := range filesSpecific {
 		if filePath.IsDir() {
 			continue // Skip directories
 		}
-		fullPathValue := filepath.Join(params.Dir, "gwapi_specific", gwAPIVersion, filePath.Name())
+		fullPathValue := filepath.Join(dir, "gwapi_specific", gwAPIVersion, filePath.Name())
 		fileList[filePath.Name()] = fullPathValue
+	}
+	return fileList, nil
+}
+
+// ManifestDeclaresAnyKind reports whether the manifests in dir include an object
+// of one of the given kinds. When manifestNames is non-empty, only those files
+// are considered.
+func ManifestDeclaresAnyKind(dir string, manifestNames []string, kinds ...string) (bool, error) {
+	fileList, err := manifestFileList(dir)
+	if err != nil {
+		return false, err
+	}
+	wanted := make(map[string]struct{}, len(kinds))
+	for _, kind := range kinds {
+		wanted[kind] = struct{}{}
+	}
+	names := make(map[string]struct{}, len(manifestNames))
+	for _, name := range manifestNames {
+		names[name] = struct{}{}
+	}
+
+	for name, filePath := range fileList {
+		if len(names) > 0 {
+			if _, ok := names[name]; !ok {
+				continue
+			}
+		}
+		content, err := os.ReadFile(filePath)
+		if err != nil {
+			return false, err
+		}
+		for doc := range bytes.SplitSeq(content, []byte("\n---\n")) {
+			var typeMeta metav1.TypeMeta
+			if err := yaml.Unmarshal(doc, &typeMeta); err != nil {
+				return false, err
+			}
+			if _, ok := wanted[typeMeta.Kind]; ok {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// CreateRuntimeObjectsFromYAMLFiles reads YAML files, decodes them into Kubernetes objects,
+// and creates them using the provided client.
+// It handles multi-document YAML files (separated by "---").
+func CreateRuntimeObjectsFromYAMLFiles(params RuntimeYamlParams) error {
+	logger := log.FromContext(params.Ctx)
+
+	fileList, err := manifestFileList(params.Dir)
+	if err != nil {
+		return err
 	}
 
 	mnames := map[string]struct{}{}
@@ -230,37 +282,9 @@ func DeleteRuntimeObject(ctx context.Context, client ctrlruntimeclient.Client, o
 func DeleteRuntimeObjectsFromYAMLFiles(params RuntimeYamlParams) error {
 	logger := log.FromContext(params.Ctx)
 
-	files, err := os.ReadDir(params.Dir)
+	fileList, err := manifestFileList(params.Dir)
 	if err != nil {
 		return err
-	}
-	gwAPIVersion := os.Getenv("GWAPI_VERSION")
-	var filesSpecific []os.DirEntry
-	if gwAPIVersion != "" {
-		gwAPIVersion = "v" + gwAPIVersion
-		var errSpec error
-		filesSpecific, errSpec = os.ReadDir(path.Join(params.Dir, "gwapi_specific", gwAPIVersion))
-		if errSpec != nil {
-			_, pathError := errors.AsType[*fs.PathError](errSpec)
-			if !pathError {
-				return errSpec
-			}
-		}
-	}
-	fileList := map[string]string{}
-	for _, filePath := range files {
-		if filePath.IsDir() {
-			continue // Skip directories
-		}
-		fullPath := filepath.Join(params.Dir, filePath.Name())
-		fileList[filePath.Name()] = fullPath
-	}
-	for _, filePath := range filesSpecific {
-		if filePath.IsDir() {
-			continue // Skip directories
-		}
-		fullPathValue := filepath.Join(params.Dir, "gwapi_specific", gwAPIVersion, filePath.Name())
-		fileList[filePath.Name()] = fullPathValue
 	}
 
 	mnames := map[string]struct{}{}

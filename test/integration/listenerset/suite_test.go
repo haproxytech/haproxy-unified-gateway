@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
 	"github.com/stretchr/testify/suite"
@@ -50,6 +51,11 @@ func (s *ListenerSetSuite) SetupSuite() {
 		Name: secretNamespace,
 	}, true)
 	s.Require().NoError(err)
+
+	s.StartLocalBackend(httpclient.LocalBackendOpts{
+		ServiceName: "http-echo",
+		Handler:     httpclient.Echo("http-echo"),
+	})
 }
 
 func (s *ListenerSetSuite) TearDownSuite() {

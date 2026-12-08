@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -32,6 +33,10 @@ func TestHostnamesMatchtypeSuite10(t *testing.T) {
 
 func (s *HostnamesMatchtypeSuite10) SetupSuite() {
 	s.BaseSuite.SetupSuite("../", 0)
+	s.StartLocalBackend(httpclient.LocalBackendOpts{
+		ServiceName: "http-echo",
+		Handler:     httpclient.Echo("http-echo"),
+	})
 }
 
 func (s *HostnamesMatchtypeSuite10) TearDownSuite() {

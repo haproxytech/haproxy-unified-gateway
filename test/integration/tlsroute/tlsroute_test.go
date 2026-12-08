@@ -1,9 +1,11 @@
 package tlsroute
 
 import (
+	"net/http"
 	"path"
 	"testing"
 
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"github.com/stretchr/testify/suite"
 )
@@ -25,6 +27,18 @@ func (s *TLSRouteSslPassthroughTestSuite) Test_TLSRoute_SSL_Passthrough() {
 	mapFilePath := "hug_tls_31445"
 	defer s.CleanupFixturesCheckMapFiles(fixturePath, nil, []string{mapFilePath})
 
+	// Passthrough hands the TLS session to the backend, so the local backend
+	// terminates it with a certificate of its own. It publishes the Service's
+	// "https" port, which is the port the route's backendRef names.
+	tlsConfig, err := httpclient.SelfSignedTLSConfig("example.local")
+	s.Require().NoError(err)
+	s.StartLocalBackend(httpclient.LocalBackendOpts{
+		ServiceName: "http-echo",
+		PortName:    "https",
+		TLSConfig:   tlsConfig,
+		Handler:     httpclient.Echo("http-echo"),
+	})
+
 	// Expected Conditions
 	expectationsPath := path.Join(fixturePath, "expectations")
 	expectedCondPath := path.Join(expectationsPath, "conditions-route.yaml")
@@ -40,4 +54,8 @@ func (s *TLSRouteSslPassthroughTestSuite) Test_TLSRoute_SSL_Passthrough() {
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFilePath, expectedMapsPath)
+
+	// Real traffic: the SNI selects the route, HAProxy passes the TLS session
+	// through, and the backend answers over its own certificate.
+	s.ExpectHTTPSEcho(31445, "http-echo", "example.local", "example.local", "/", http.StatusOK)
 }

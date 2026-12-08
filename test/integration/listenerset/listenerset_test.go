@@ -64,8 +64,10 @@ package listenerset
 //revive:enable:line-length-limit
 
 import (
+	"net/http"
 	"path"
 
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -94,6 +96,20 @@ func (s *ListenerSetSuite) Test_1_Contribution() {
 	// rather than on the Gateway's own listener.
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, "listenerset-contributing", "ls-listener", 1)
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway", 1)
+
+	// Real traffic: the contributed listener serves its own host; the Gateway's
+	// listener on the same port does not serve the ListenerSet's route.
+	echoBackend := func(r httpclient.Response) bool {
+		var got httpclient.EchoResponse
+		return r.JSON(&got) == nil &&
+			got.Backend == "http-echo" &&
+			got.Host == "ls.haproxy"
+	}
+	client := s.NewHTTPClient(31081)
+	s.ExpectHTTP(client, httpclient.Request{Method: http.MethodGet, Host: "ls.haproxy", Path: "/via-listener-set"},
+		httpclient.Expectation{Status: http.StatusOK, Check: echoBackend})
+	s.ExpectHTTP(client, httpclient.Request{Method: http.MethodGet, Host: "gateway.haproxy", Path: "/via-listener-set"},
+		httpclient.Expectation{Status: http.StatusNotFound})
 }
 
 // Test_2_SiblingConflicts is two ListenerSets claiming the same hostname on the
@@ -200,6 +216,7 @@ func (s *ListenerSetSuite) Test_5_Reparenting() {
 	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-before-move.yaml"))
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway-a", 1)
 	s.ExpectAttachedListenerSets(ctx, ns, "hug-gateway-b", 0)
+	s.ExpectHTTPEcho(31081, "http-echo", "ls.haproxy", "/moving", http.StatusOK)
 
 	// The move. Only the ListenerSet changes; the first Gateway is not touched by
 	// anything, and it is the one whose state is now wrong.
@@ -212,6 +229,7 @@ func (s *ListenerSetSuite) Test_5_Reparenting() {
 	// first half asserted.
 	s.ExpectListenerSetEntryAttachedRoutes(ctx, ns, lsetName, "ls-listener", 1)
 	s.ExpectListenerSetStatus(ctx, ns, lsetName, expectationPath(fixturePath, "status-after-move.yaml"))
+	s.ExpectHTTPEcho(31081, "http-echo", "ls.haproxy", "/moving", http.StatusOK)
 	// The entry keeps its line in the map of that port, and the line changes hands:
 	// it names the second Gateway now, and no longer the first. The line does not
 	// disappear, because HUG's frontends are keyed on the port, not on the Gateway --

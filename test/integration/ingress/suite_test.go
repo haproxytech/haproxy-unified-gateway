@@ -22,6 +22,7 @@ import (
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	networkingv1 "k8s.io/api/networking/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,6 +39,18 @@ type IngressSuite struct {
 
 func (s *IngressSuite) SetupSuite() {
 	s.BaseSuite.SetupSuite("", 0, func(t *base.IntTest) { t.EnableIngress = true })
+	for _, service := range []string{"http-echo", "http-echo-foreign", "http-echo-target", "http-echo-barrier"} {
+		opts := httpclient.LocalBackendOpts{
+			ServiceName: service,
+			Handler:     httpclient.Echo(service),
+		}
+		// The named-port case declares its Service port as "web"; publishing
+		// both names lets its EndpointSlice resolve that port like the others.
+		if service == "http-echo" {
+			opts.PortNames = []string{"http", "web"}
+		}
+		s.StartLocalBackend(opts)
+	}
 }
 
 func (s *IngressSuite) TearDownSuite() {

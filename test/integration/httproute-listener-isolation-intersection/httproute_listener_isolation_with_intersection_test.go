@@ -52,6 +52,13 @@ func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_Lis
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFilePath, expectedMapsPath)
+
+	// Only bar.com reaches the empty-hostname listener; the other hosts are
+	// isolated by their own listeners, which have no route.
+	s.expectEcho("http-echo", "bar.com", "/empty-hostname")
+	s.expectNotFound("x.example.com", "/empty-hostname")
+	s.expectNotFound("x.foo.example.com", "/empty-hostname")
+	s.expectNotFound("abc.foo.example.com", "/empty-hostname")
 }
 
 func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_ListenerIsolation_2_route_attaches_to_wildcard_example_com() {
@@ -74,6 +81,13 @@ func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_Lis
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFilePath, expectedMapsPath)
+
+	// *.example.com is served by this listener; the foo wildcard and exact
+	// listeners isolate the deeper hosts, and bar.com falls to the empty listener.
+	s.expectEcho("http-echo", "x.example.com", "/wildcard-example-com")
+	s.expectNotFound("x.foo.example.com", "/wildcard-example-com")
+	s.expectNotFound("abc.foo.example.com", "/wildcard-example-com")
+	s.expectNotFound("bar.com", "/wildcard-example-com")
 }
 
 func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_ListenerIsolation_3_route_attaches_to_wildcard_foo_example_com() {
@@ -96,6 +110,13 @@ func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_Lis
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFilePath, expectedMapsPath)
+
+	// The route wildcard narrows to the listener's *.foo.example.com; the exact
+	// listener isolates abc, and the shallower hosts have no route there.
+	s.expectEcho("http-echo", "x.foo.example.com", "/wildcard-foo-example-com")
+	s.expectNotFound("abc.foo.example.com", "/wildcard-foo-example-com")
+	s.expectNotFound("x.example.com", "/wildcard-foo-example-com")
+	s.expectNotFound("bar.com", "/wildcard-foo-example-com")
 }
 
 func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_ListenerIsolation_4_route_attaches_to_abc_foo_example_com() {
@@ -118,6 +139,11 @@ func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_Lis
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFilePath, expectedMapsPath)
+
+	// The route wildcards intersect the exact listener at abc.foo.example.com.
+	s.expectEcho("http-echo", "abc.foo.example.com", "/abc-foo-example-com")
+	s.expectNotFound("x.foo.example.com", "/abc-foo-example-com")
+	s.expectNotFound("x.example.com", "/abc-foo-example-com")
 }
 
 func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_ListenerIsolation_5_all() {
@@ -133,4 +159,10 @@ func (s *HTTPRouteIsolationWithHostnameIntersectionTestSuite) Test_HTTPRoute_Lis
 	expectedMapsPath := path.Join(expectationsPath, "maps")
 	s.ExpectListenerRouteMapContents(expectedMapsPath)
 	s.ExpectMapContents(mapFilePath, expectedMapsPath)
+
+	// Each route is reachable through its own listener and host.
+	s.expectEcho("http-echo", "anything.test", "/empty-hostname")
+	s.expectEcho("http-echo", "x.example.com", "/wildcard-example-com")
+	s.expectEcho("http-echo", "x.foo.example.com", "/wildcard-foo-example-com")
+	s.expectEcho("http-echo", "abc.foo.example.com", "/abc-foo-example-com")
 }
