@@ -1,6 +1,8 @@
 package haproxy
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
@@ -322,5 +324,57 @@ func TestEscapeValueForRuntimeBackslash(t *testing.T) {
 func TestEscapeSlashForRuntimeSemicolon(t *testing.T) {
 	if got := escapeSlashForRuntime("l1/r1/a;b"); got != `l1/r1/a\;b` {
 		t.Errorf("got %q, want %q", got, `l1/r1/a\;b`)
+	}
+}
+
+// rawMapCommand must accept the empty and plain replies HAProxy sends for
+// successful map edits, and turn the "[N]:"-prefixed replies its socket
+// framing produces for errors -- 'entry not found.' among them, which the
+// set-then-add fallback matches -- into errors carrying that text.
+func TestRawMapCommand(t *testing.T) {
+	tests := []struct {
+		name    string
+		out     string
+		execErr error
+		wantErr string
+	}{
+		{name: "empty reply is success", out: ""},
+		{name: "plain reply is success", out: "some data"},
+		{name: "short reply is success", out: "[1]:"},
+		{
+			name:    "entry not found is an error",
+			out:     "[1]: entry not found.\n",
+			wantErr: "entry not found",
+		},
+		{
+			name:    "any severity code is an error",
+			out:     "[3]: No such backend.\n",
+			wantErr: "No such backend",
+		},
+		{
+			name:    "transport error is wrapped with the command",
+			execErr: errors.New("connection refused"),
+			wantErr: "connection refused",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			command := "set map #9 key value"
+			exec := func(string) (string, error) { return tt.out, tt.execErr }
+			err := rawMapCommand(exec, command)
+			switch {
+			case tt.wantErr == "":
+				if err != nil {
+					t.Errorf("rawMapCommand() = %q, want nil", err)
+				}
+			case err == nil:
+				t.Errorf("rawMapCommand() = nil, want error containing %q", tt.wantErr)
+			case !strings.Contains(err.Error(), tt.wantErr):
+				t.Errorf("rawMapCommand() = %q, want error containing %q", err, tt.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), command) {
+				t.Errorf("rawMapCommand() = %q, want the command in the error", err)
+			}
+		})
 	}
 }

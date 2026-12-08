@@ -17,6 +17,7 @@ package httproutematchconditions
 import (
 	"net/http"
 	"path"
+	"time"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 )
@@ -109,4 +110,41 @@ func (s *MatchConditionsSuite) Test_RegexPath() {
 	s.expectEcho("regex.haproxy", "/ok/a", "", "", nil, http.StatusOK)
 	s.expectEcho("regex.haproxy", "/ok/b", "", "", nil, http.StatusOK)
 	s.expectEcho("regex.haproxy", "/x", "", "", nil, http.StatusNotFound)
+}
+
+// Test_ConditionalRouteUpdateWithoutReload creates the listener and both its
+// backends first, so adding the conditional route afterwards is a map-only
+// edit: it must reach the data plane through the runtime API alone, with no
+// reload. The delivery mechanism is the point -- a reload would mask a
+// broken runtime push, because map files take the raw values the runtime
+// command has to escape, so only the PID can tell them apart.
+func (s *MatchConditionsSuite) Test_ConditionalRouteUpdateWithoutReload() {
+	fixtureDirPath := utils.GetCRDFixturePath()
+
+	// Phase 1: listener, backends and one unconditional route. Creating the
+	// frontend and backends legitimately reloads; wait the reloads out.
+	base := []string{
+		"echo.yaml",
+		"gateway.yaml",
+		"gatewayclass.yaml",
+		"route-duplicate-unconditional.yaml",
+	}
+	s.CreateFixtures(fixtureDirPath, base)
+	defer s.CleanupFixtures(fixtureDirPath, base)
+
+	oldPid := s.WaitForNoReloadsAnyMore(10*time.Second, 2*time.Second)
+
+	// Phase 2: the conditional route alone. Same listener, same backends,
+	// so nothing changes but map entries.
+	route := []string{"route.yaml"}
+	s.CreateFixtures(fixtureDirPath, route)
+	defer s.CleanupFixtures(fixtureDirPath, route)
+
+	// The route routes for real, conditions and all.
+	s.expectEcho("offload.haproxy", "/", "", "", http.Header{"Version": []string{"one"}}, http.StatusOK)
+	s.expectEcho("offload.haproxy", "/", http.MethodPost, "", nil, http.StatusOK)
+	s.expectEcho("offload.haproxy", "/", "", "animal=whale", nil, http.StatusOK)
+
+	// And it must have landed without a single reload.
+	s.ConsistentlyNoReload(oldPid, 4*time.Second)
 }
