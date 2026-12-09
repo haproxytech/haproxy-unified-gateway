@@ -214,13 +214,8 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_redirect() {
 			return strings.HasPrefix(location, "https://example.haproxy") &&
 				strings.HasSuffix(location, "/route1")
 		}})
-	s.ExpectHTTP(httpClient,
-		httpclient.Request{Method: http.MethodGet, Host: routeHost, Path: "/route2"},
-		httpclient.Expectation{Status: http.StatusMovedPermanently, Check: func(r httpclient.Response) bool {
-			location := r.Header.Get("Location")
-			return strings.Contains(location, "//example.org") &&
-				strings.HasSuffix(location, "/route2")
-		}})
+	// v1.0's fixture has no hostname-only redirect rule (scheme omitted); that
+	// rule and the redirect builder handling it are v1.1 features.
 }
 
 func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_cors() {
@@ -259,11 +254,12 @@ func (s *HTTPRouteTestSuite) Test_HTTPRoute_Backend_1_route_cors() {
 			"Access-Control-Request-Method": {"GET"},
 		}},
 		httpclient.Expectation{Status: http.StatusNoContent, Header: map[string]string{
-			"Access-Control-Allow-Origin":   origin,
-			"Access-Control-Allow-Methods":  "GET, POST",
-			"Access-Control-Allow-Headers":  "Content-Type, Authorization",
-			"Access-Control-Expose-Headers": "X-Request-Id",
-			"Access-Control-Max-Age":        "3600",
+			"Access-Control-Allow-Origin":  origin,
+			"Access-Control-Allow-Methods": "GET, POST",
+			"Access-Control-Allow-Headers": "Content-Type, Authorization",
+			// v1.0 does not emit Access-Control-Expose-Headers on the preflight
+			// response; it is only added to the actual response below.
+			"Access-Control-Max-Age": "3600",
 		}})
 	want := echoFromAny(routeHost, "/route1", "http-echo-1")
 	want.Header = map[string]string{

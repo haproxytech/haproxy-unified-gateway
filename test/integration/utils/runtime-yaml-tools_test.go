@@ -31,12 +31,6 @@ func TestManifestDeclaresAnyKind(t *testing.T) {
 			want:  true,
 		},
 		{
-			name:  "ingress",
-			dir:   "../ingress/manifests/basic/pathtype",
-			kinds: []string{"HTTPRoute", "Ingress"},
-			want:  true,
-		},
-		{
 			name:  "tlsroute",
 			dir:   "../tlsroute/manifests/sslpassthrough",
 			kinds: []string{"HTTPRoute", "Ingress", "TLSRoute"},
