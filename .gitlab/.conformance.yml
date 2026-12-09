@@ -57,6 +57,12 @@
   after_script:
     - task conformance-dump-controller-debug STAGE=post-run || true
     - task conformance-collect-debug-mr || true
+    # Only the sets that ask for it (the nightly shared-mode run) post a failure
+    # notice; the per-Gateway sets report through the nightly diff instead.
+    - |
+      if [ "$CI_JOB_STATUS" = "failed" ] && [ "$CONFORMANCE_NOTIFY_ON_FAILURE" = "1" ]; then
+        go run ./cmd/conformance-notify || true
+      fi
     - task kind-delete
   artifacts:
     when: always

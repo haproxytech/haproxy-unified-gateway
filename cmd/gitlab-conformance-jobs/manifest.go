@@ -30,6 +30,11 @@ type JobSet struct {
 	Name  string            `yaml:"name"`
 	Stage string            `yaml:"stage"`
 	When  string            `yaml:"when"`
+	// ShardLabel replaces the shard number in the names this set's result files
+	// are written under. A set that runs beside another in the same pipeline must
+	// use one: shard numbers restart at 1 per set, so the files would otherwise
+	// collide.
+	ShardLabel string `yaml:"shard_label"`
 	// SkipTests names suite tests this set must never run, on top of the tests
 	// the other shards own. A shared-data-plane set uses it for the tests that
 	// require each Gateway to be independently addressable.
@@ -39,6 +44,9 @@ type JobSet struct {
 	// Report adds one job after the shards that merges their JUnit files and
 	// diffs them against the previous scheduled run.
 	Report bool `yaml:"report"`
+	// NotifyOnFailure posts a Slack message when a shard of this set fails. The
+	// sequential sets report through the nightly diff instead.
+	NotifyOnFailure bool `yaml:"notify_on_failure"`
 }
 
 // Manifest is the parsed .gitlab/conformance-jobs.yml.
@@ -102,6 +110,11 @@ func (j JobSet) validate() error {
 	}
 	if _, ok := j.Env[""]; ok {
 		return fmt.Errorf("job %q has an empty variable name", j.Name)
+	}
+	for _, r := range j.ShardLabel {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return fmt.Errorf("job %q shard_label must be lowercase letters, digits or dashes", j.Name)
+		}
 	}
 	return nil
 }

@@ -15,6 +15,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/haproxytech/haproxy-unified-gateway/cmd/internal/slack"
 )
 
 type junitTestSuites struct {
@@ -266,24 +268,6 @@ func shortenTestName(name string) string {
 	return strings.ReplaceAll(testPath, "_", " ")
 }
 
-func postToSlack(message string) error {
-	webhookURL := os.Getenv("SLACK_CONFORMANCE_WEBHOOK")
-	if webhookURL == "" {
-		fmt.Println("SLACK_CONFORMANCE_WEBHOOK not set, skipping Slack notification")
-		fmt.Println(message)
-		return nil
-	}
-
-	payload, _ := json.Marshal(map[string]string{"text": message})
-	resp, err := http.Post(webhookURL, "application/json", bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	fmt.Printf("Slack response: %d\n", resp.StatusCode)
-	return nil
-}
-
 func main() {
 	junitFile := os.Getenv("MERGED_JUNIT_FILE")
 	if junitFile == "" {
@@ -377,7 +361,7 @@ func main() {
 	message := sb.String()
 	fmt.Println(message)
 
-	if err := postToSlack(message); err != nil {
+	if err := slack.Post(message); err != nil {
 		log.Fatalf("Error posting to Slack: %v", err)
 	}
 }

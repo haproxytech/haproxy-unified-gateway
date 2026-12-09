@@ -102,6 +102,56 @@ func TestJobSetEnvAndForcedSkipsReachEveryShard(t *testing.T) {
 	}
 }
 
+// A set that runs beside another in the same pipeline names its own result
+// files, so shard numbers restarting at 1 cannot collide, and it can ask for a
+// failure notification.
+func TestLabelledSetNamesItsResultFilesAndCanNotify(t *testing.T) {
+	jobs := []JobSet{{
+		Name:            "conformance-parallel-GW-API-1_7_0",
+		Stage:           "conformance-tests",
+		When:            whenScheduleNightly,
+		Shards:          1,
+		AllowFailure:    true,
+		ShardLabel:      "parallel",
+		NotifyOnFailure: true,
+	}}
+	p := buildPipeline(jobs, sevenTests())
+	require.Len(t, p.Legs, 1)
+	assert.Equal(t, "parallel", p.Legs[0].Label)
+
+	content, err := render(p)
+	require.NoError(t, err)
+	var parsed map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(content), &parsed))
+	job, ok := parsed["conformance-parallel-GW-API-1_7_0:1/1"].(map[string]any)
+	require.True(t, ok)
+	variables, ok := job["variables"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "parallel", variables["CONFORMANCE_SHARD"])
+	assert.Equal(t, "1", variables["CONFORMANCE_NOTIFY_ON_FAILURE"])
+}
+
+// An unlabelled set keeps the numeric shard in its file names and asks for no
+// notification: the nightly diff reports the per-Gateway runs.
+func TestUnlabelledSetKeepsNumericShardsAndDoesNotNotify(t *testing.T) {
+	p := buildPipeline(mrJobSet(2), sevenTests())
+	require.Len(t, p.Legs, 2)
+	for _, l := range p.Legs {
+		assert.False(t, l.NotifyOnFailure)
+		assert.Equal(t, l.Shard, l.Label)
+	}
+
+	content, err := render(p)
+	require.NoError(t, err)
+	assert.NotContains(t, content, "CONFORMANCE_NOTIFY_ON_FAILURE")
+}
+
+func TestResultLabelAppendsTheShardWhenALabelledSetHasSeveral(t *testing.T) {
+	assert.Equal(t, "3", resultLabel("", 2, 3))
+	assert.Equal(t, "parallel", resultLabel("parallel", 0, 1))
+	assert.Equal(t, "parallel-2", resultLabel("parallel", 1, 3))
+}
+
 func TestShardTestsDealsRoundRobin(t *testing.T) {
 	assert.Equal(t, [][]string{{"A1", "A4", "A7"}, {"A2", "A5"}, {"A3", "A6"}}, shardTests(sevenTests(), 3))
 }
@@ -170,6 +220,8 @@ func TestNightlySetRendersShardsAndReport(t *testing.T) {
 	first, ok := rules[0].(map[string]any)
 	require.True(t, ok, "the report job's first rule must be a mapping")
 	assert.Equal(t, "always", first["when"], "the report must run even when a shard failed")
+	assert.Contains(t, content, "conformance-junit-*-[0-9]*.xml",
+		"the report merges the numbered shards only, not a labelled run")
 }
 
 func TestOnlyReportSetsGetAReportJob(t *testing.T) {
