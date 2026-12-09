@@ -1,0 +1,2 @@
+shared-alpha/gateway-alpha_https/alpha.tls shared-alpha/gateway-alpha_https/shared-alpha/route-alpha
+shared-beta/gateway-beta_https/beta.tls shared-beta/gateway-beta_https/shared-beta/route-beta

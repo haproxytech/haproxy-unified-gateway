@@ -1,0 +1,24 @@
+## A header match makes the map value conditional, so the entry can only be
+## pushed through the runtime API's raw path. With the guarded path it fails
+## client-side and the change lands only through the reload it triggers.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-cond
+spec:
+  parentRefs:
+  - name: gateway-cond
+    sectionName: http
+  hostnames:
+  - cond.example
+  rules:
+  - matches:
+    - headers:
+      - name: X-Match
+        value: "yes"
+    backendRefs:
+    - name: echo-cond
+      port: 80
+  - backendRefs:
+    - name: echo-default
+      port: 80

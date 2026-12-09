@@ -1,0 +1,16 @@
+## One of two Gateways in different namespaces with a listener on the same
+## port. Their listeners are merged into one frontend; each keeps its routes.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-alpha
+spec:
+  gatewayClassName: haproxy
+  listeners:
+  - name: http
+    port: 8080
+    protocol: HTTP
+    allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: HTTPRoute

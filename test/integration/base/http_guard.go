@@ -68,12 +68,17 @@ func (b *BaseSuite) ExemptHTTPAll(reason string) {
 	b.httpExemptAllReason = reason
 }
 
-// recordRequest marks that the case made a real request, on whatever protocol.
-func (b *BaseSuite) recordRequest() {
+// RecordRequest marks that the case made a real request, on whatever protocol.
+// A driver that fires requests outside ExpectHTTP/TCP calls it once from the
+// test goroutine after the requests have been made.
+func (b *BaseSuite) RecordRequest() {
 	b.requestCalls++
 }
 
-func (b *BaseSuite) markRoutingFixture(fixturePath string, manifestNames []string) {
+// MarkRoutingFixture records that a fixture's manifests declare routing
+// resources, for a suite that applies them outside CreateFixtures, such as one
+// that creates them concurrently.
+func (b *BaseSuite) MarkRoutingFixture(fixturePath string, manifestNames []string) {
 	declares, err := utils.ManifestDeclaresAnyKind(fixturePath, manifestNames, "HTTPRoute", "Ingress", "TLSRoute", "TCPRoute")
 	b.Require().NoError(err)
 	if !declares {

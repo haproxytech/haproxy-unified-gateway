@@ -1,0 +1,16 @@
+## First claimant of port 8080: the port is insecure, so the HTTPS listener
+## in the other namespace conflicts and is not served.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-http
+spec:
+  gatewayClassName: haproxy
+  listeners:
+  - name: http
+    port: 8080
+    protocol: HTTP
+    allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: HTTPRoute

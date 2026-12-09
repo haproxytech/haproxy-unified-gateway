@@ -1,0 +1,18 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-conc
+spec:
+  parentRefs:
+  - name: gateway-conc
+    sectionName: http
+  hostnames:
+  - alpha.conc.example
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: echo-conc
+      port: 80

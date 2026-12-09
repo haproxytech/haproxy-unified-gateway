@@ -26,7 +26,7 @@ import (
 // value, writes payload, and expects the same bytes back from a TCP echo
 // backend. It retries until the route is programmed and the backend answers.
 func (b *BaseSuite) ExpectTCP(templatePort int, payload []byte) {
-	b.recordRequest()
+	b.RecordRequest()
 	target := fmt.Sprintf("127.0.0.1:%d", b.IntTest().PortMap[templatePort])
 
 	var got []byte

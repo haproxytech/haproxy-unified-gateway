@@ -1,0 +1,27 @@
+## Two rules on one route: the longer prefix must win for /app/static, and
+## the shorter one keeps serving the rest of /app.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-prefix
+spec:
+  parentRefs:
+  - name: gateway-prefix
+    sectionName: http
+  hostnames:
+  - prefix.example
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /app/static
+    backendRefs:
+    - name: echo-static
+      port: 80
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /app
+    backendRefs:
+    - name: echo-app
+      port: 80

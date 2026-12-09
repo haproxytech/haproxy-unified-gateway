@@ -1,0 +1,7 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: Backend
+metadata:
+  name: backend-weight
+spec:
+  default_server:
+    weight: 50
