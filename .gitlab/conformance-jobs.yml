@@ -31,13 +31,15 @@ jobs:
   # Gateway and the suite's Parallel-marked tests overlap. HTTP only for now --
   # TLS needs the mixed-category port dispatch (the third frontend). One shard,
   # because the point is overlap inside one data plane, not spreading tests
-  # across clusters. Not blocking yet: a new mode should fail loudly before it
-  # fails an MR.
+  # across clusters. Nightly only: it is a signal, not an MR gate, so it stays
+  # non-blocking and posts to Slack when it fails.
   - name: conformance-parallel-GW-API-1_7_0
     stage: conformance-tests
-    when: mr_or_push
+    when: schedule_nightly
     shards: 1
     allow_failure: true
+    shard_label: parallel
+    notify_on_failure: true
     env:
       HUG_TEST_NO_DEPLOYER: "1"
       HUG_TEST_PARALLEL: "1"

@@ -47,8 +47,10 @@ func TestLoadManifestReadsSetEnvAndForcedSkips(t *testing.T) {
 jobs:
   - name: conformance-parallel-GW-API-1_7_0
     stage: conformance-tests
-    when: mr_or_push
+    when: schedule_nightly
     shards: 1
+    shard_label: parallel
+    notify_on_failure: true
     env:
       HUG_TEST_NO_DEPLOYER: "1"
     skip_tests:
@@ -58,17 +60,21 @@ jobs:
 	require.Len(t, manifest.Jobs, 1)
 	assert.Equal(t, map[string]string{"HUG_TEST_NO_DEPLOYER": "1"}, manifest.Jobs[0].Env)
 	assert.Equal(t, []string{"HTTPRouteMultipleGateways"}, manifest.Jobs[0].SkipTests)
+	assert.Equal(t, "parallel", manifest.Jobs[0].ShardLabel)
+	assert.True(t, manifest.Jobs[0].NotifyOnFailure)
 }
 
 func TestLoadManifestRejectsWhatCannotBeRendered(t *testing.T) {
 	for name, body := range map[string]string{
-		"no name":       "jobs:\n  - stage: s\n    when: mr_or_push\n    shards: 2\n",
-		"no stage":      "jobs:\n  - name: j\n    when: mr_or_push\n    shards: 2\n",
-		"no shards":     "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 0\n",
-		"unknown when":  "jobs:\n  - name: j\n    stage: s\n    when: schedule\n    shards: 2\n",
-		"missing when":  "jobs:\n  - name: j\n    stage: s\n    shards: 2\n",
-		"empty env key": "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 1\n    env:\n      \"\": x\n",
-		"broken yaml":   "jobs: [",
+		"no name":          "jobs:\n  - stage: s\n    when: mr_or_push\n    shards: 2\n",
+		"no stage":         "jobs:\n  - name: j\n    when: mr_or_push\n    shards: 2\n",
+		"no shards":        "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 0\n",
+		"unknown when":     "jobs:\n  - name: j\n    stage: s\n    when: schedule\n    shards: 2\n",
+		"missing when":     "jobs:\n  - name: j\n    stage: s\n    shards: 2\n",
+		"empty env key":    "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 1\n    env:\n      \"\": x\n",
+		"bad shard label":  "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 1\n    shard_label: Parallel Run\n",
+		"label with slash": "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 1\n    shard_label: a/b\n",
+		"broken yaml":      "jobs: [",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadManifest(writeManifest(t, body))

@@ -23,13 +23,17 @@ import (
 // leg is one generated job: a job set paired with one shard of the suite.
 type leg struct {
 	// Env is the job-set's extra variables, rendered verbatim.
-	Env          map[string]string
-	Name         string
-	Stage        string
-	SkipTests    string
-	Shard        string
-	Tests        int
-	AllowFailure bool
+	Env       map[string]string
+	Name      string
+	Stage     string
+	SkipTests string
+	Shard     string
+	// Label names this shard's result files. It is the shard number unless the
+	// set chose one, so two sets in one pipeline cannot write the same files.
+	Label           string
+	Tests           int
+	AllowFailure    bool
+	NotifyOnFailure bool
 }
 
 // childPipeline is everything the template needs to render.
@@ -71,10 +75,14 @@ stages:
 {{- end }}
   variables:
     # Names this shard's result files, so the report job can collect them all.
-    CONFORMANCE_SHARD: "{{ .Shard }}"
+    CONFORMANCE_SHARD: "{{ .Label }}"
     # Owned by the other shards; the suite skips what it cannot run, and the
     # union of the shards still covers the whole suite.
     CONFORMANCE_SKIP_TESTS: "{{ .SkipTests }}"
+{{- if .NotifyOnFailure }}
+    # Read by the shared after_script: post to Slack when this job failed.
+    CONFORMANCE_NOTIFY_ON_FAILURE: "1"
+{{- end }}
 {{- range $key, $value := .Env }}
     {{ $key }}: "{{ $value }}"
 {{- end }}
@@ -94,7 +102,9 @@ stages:
     JUNIT_FILE: "reports/conformance-junit.xml"
   script:
     - mkdir -p reports
-    - go run ./cmd/junit-merge -o "$JUNIT_FILE" conformance-junit-*.xml
+    # Only numbered shards: a labelled set (the shared-mode run) writes its own
+    # files and is not part of the per-Gateway report this merge describes.
+    - go run ./cmd/junit-merge -o "$JUNIT_FILE" conformance-junit-*-[0-9]*.xml
     - go run ./cmd/conformance-diff
   artifacts:
     when: always
@@ -131,13 +141,15 @@ func buildPipeline(jobs []JobSet, names []string) childPipeline {
 		}
 		for shard, mine := range shards {
 			pipeline.Legs = append(pipeline.Legs, leg{
-				Name:         job.Name + ":" + strconv.Itoa(shard+1) + "/" + strconv.Itoa(len(shards)),
-				Stage:        job.Stage,
-				Tests:        len(mine),
-				SkipTests:    skipList(names, mine, job.SkipTests),
-				Shard:        strconv.Itoa(shard + 1),
-				AllowFailure: job.AllowFailure,
-				Env:          job.Env,
+				Name:            job.Name + ":" + strconv.Itoa(shard+1) + "/" + strconv.Itoa(len(shards)),
+				Stage:           job.Stage,
+				Tests:           len(mine),
+				SkipTests:       skipList(names, mine, job.SkipTests),
+				Shard:           strconv.Itoa(shard + 1),
+				Label:           resultLabel(job.ShardLabel, shard, len(shards)),
+				AllowFailure:    job.AllowFailure,
+				NotifyOnFailure: job.NotifyOnFailure,
+				Env:             job.Env,
 			})
 		}
 		if job.Report {
@@ -148,6 +160,19 @@ func buildPipeline(jobs []JobSet, names []string) childPipeline {
 		}
 	}
 	return pipeline
+}
+
+// resultLabel names a shard's result files: the shard number, or the set's own
+// label when it chose one. A labelled set with several shards keeps them apart
+// by appending the number.
+func resultLabel(label string, shard, shards int) string {
+	if label == "" {
+		return strconv.Itoa(shard + 1)
+	}
+	if shards == 1 {
+		return label
+	}
+	return label + "-" + strconv.Itoa(shard+1)
 }
 
 // shardTests deals the tests round robin, so the shards differ by at most one

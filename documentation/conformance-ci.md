@@ -201,14 +201,18 @@ Because every shard report is partial, only the nightly and the release
 (`conformance-publish`) jobs run the whole suite; they are not sharded. The trigger
 job keeps the unsuffixed name, so a green MR still means every shard passed.
 
-### The shared-mode run
+### The shared-mode run (nightly)
 
-Alongside the per-Gateway shards, the same child pipeline renders one
-`conformance-parallel-GW-API-1_7_0` job: one controller serves every Gateway and
-the suite's `Parallel` tests overlap, HTTP only until the TLS port dispatch
-lands. It is one shard on purpose — the point is overlap inside one data plane,
-not spreading tests across clusters — and it is `allow_failure: true` until the
-mode is proven in CI.
+The nightly child pipeline also renders one `conformance-parallel-GW-API-1_7_0`
+job: one controller serves every Gateway and the suite's `Parallel` tests
+overlap, HTTP only until the TLS port dispatch lands. It is one shard on purpose
+— the point is overlap inside one data plane, not spreading tests across
+clusters. It does not gate merge requests: the set is `schedule_nightly`,
+`allow_failure: true`, and posts a Slack message when its job fails
+(`notify_on_failure`, which makes the shared `after_script` call
+`cmd/conformance-notify` with the job name and pipeline URL). It writes its
+results under the `parallel` label, so they cannot collide with the numbered
+per-Gateway shards, and the nightly JUnit merge only takes the numbered files.
 
 The job set declares its harness mode as job variables (`HUG_TEST_NO_DEPLOYER`,
 `HUG_TEST_PARALLEL`, `HUG_TEST_HTTP_ONLY`, and an empty `HUG_TEST_LISTENERSET`);
@@ -273,9 +277,12 @@ is no registry to pull from.
 5. **Deletes** the Job and generates an HTML report.
 6. **Exits** with the Job's status — if tests failed, the CI step fails.
 
-### After script — `kind-delete`
+### After script — notify on failure, then `kind-delete`
 
-Deletes the Kind cluster regardless of whether the job succeeded or failed.
+When the job failed and its set asked for it (`CONFORMANCE_NOTIFY_ON_FAILURE=1`,
+currently the shared-mode run), `cmd/conformance-notify` posts the job name and
+pipeline URL to the conformance Slack webhook. Then the Kind cluster is deleted
+regardless of whether the job succeeded or failed.
 
 ---
 
@@ -290,9 +297,13 @@ Deletes the Kind cluster regardless of whether the job succeeded or failed.
 The shard number keeps the files apart, so the report job can collect every shard's
 JUnit from one directory. They are written to `${CI_PROJECT_DIR}` and declared under
 `artifacts.paths`, so they are uploaded even when the job fails (`when: always`).
+The nightly shared-mode job writes the same three files under `<shard>` = `parallel`;
+shard numbers restart at 1 per set, and a label is what keeps the two sets' files
+apart.
 
-The nightly run adds `reports/conformance-junit.xml`: every shard's suite merged into
-one document, which is the run the report diff compares.
+The nightly run adds `reports/conformance-junit.xml`: every numbered shard's suite
+merged into one document, which is the run the report diff compares. The labelled
+shared-mode files are deliberately not merged into it.
 
 ---
 
@@ -300,9 +311,9 @@ one document, which is the run the report diff compares.
 
 | Pipeline | Runs the suite as | Report |
 |---|---|---|
-| Merge request | six per-Gateway shards, fail closed; one shared-mode job, non-blocking | partial, one per shard; one shared-mode report |
-| Push to a branch | six per-Gateway shards, fail closed; one shared-mode job, non-blocking | partial, one per shard; one shared-mode report |
-| Nightly schedule | six shards, `allow_failure: true` | merged JUnit, then the diff |
+| Merge request | six per-Gateway shards, fail closed | partial, one per shard |
+| Push to a branch | six per-Gateway shards, fail closed | partial, one per shard |
+| Nightly schedule | six per-Gateway shards, `allow_failure: true`, plus the shared-mode job (non-blocking, Slack on failure) | merged JUnit, then the diff; one shared-mode report |
 | Tag `v*` | `conformance-publish` only | one complete report |
 
 Each pipeline source has exactly one owner, so the suite is not run twice for the
