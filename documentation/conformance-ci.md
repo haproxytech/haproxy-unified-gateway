@@ -215,10 +215,11 @@ results under the `parallel` label, so they cannot collide with the numbered
 per-Gateway shards, and the nightly JUnit merge only takes the numbered files.
 
 The job set declares its harness mode as job variables (`HUG_TEST_NO_DEPLOYER`,
-`HUG_TEST_PARALLEL`, `HUG_TEST_HTTP_ONLY`, and an empty `HUG_TEST_LISTENERSET`);
-`conformance-run-job` passes them through the in-cluster Job, and the test binary
-reads them. The set also forces `skip_tests: [HTTPRouteMultipleGateways]`: with
-one shared address its two subtests are indistinguishable. The per-Gateway
+`HUG_TEST_PARALLEL`, `HUG_TEST_HTTP_ONLY`) and inherits the ListenerSet
+enrolment (`HUG_TEST_LISTENERSET=1`) from the shard body like the sequential
+sets; `conformance-run-job` passes them through the in-cluster Job, and the test
+binary reads them. The set also forces `skip_tests: [HTTPRouteMultipleGateways]`:
+with one shared address its two subtests are indistinguishable. The per-Gateway
 shards still run that test.
 
 Shared mode has no deployer to create controller pods, so the default controller

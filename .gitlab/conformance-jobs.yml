@@ -44,8 +44,6 @@ jobs:
       HUG_TEST_NO_DEPLOYER: "1"
       HUG_TEST_PARALLEL: "1"
       HUG_TEST_HTTP_ONLY: "1"
-      # The shared run was validated without the ListenerSet campaign.
-      HUG_TEST_LISTENERSET: ""
     # Every Gateway shares one address in this mode, so a test that needs each
     # parent Gateway to be independently addressable cannot pass. The sequential,
     # per-Gateway sets still run it.
