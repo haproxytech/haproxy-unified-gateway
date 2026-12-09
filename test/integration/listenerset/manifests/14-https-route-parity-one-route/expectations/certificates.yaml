@@ -1,6 +1,0 @@
-# Certificates HAProxy loaded, as read from the runtime API (not a Kubernetes status).
-certificates:
-- storageName: certs/e2e-tests-listenerset/pa/hug_e2e-tests-listenerset_parity-gateway-cert.pem
-  subject: /CN=offload.haproxy
-- storageName: certs/e2e-tests-listenerset/pa/hug_e2e-tests-listenerset_parity-listenerset-cert.pem
-  subject: /CN=offload.haproxy

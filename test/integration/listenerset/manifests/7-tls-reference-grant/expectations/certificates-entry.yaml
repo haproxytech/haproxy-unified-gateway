@@ -1,3 +1,0 @@
-certificates:
-- storageName: certs/other/ls/hug_other_ls-grant-cert.pem
-  subject: /CN=offload2.haproxy

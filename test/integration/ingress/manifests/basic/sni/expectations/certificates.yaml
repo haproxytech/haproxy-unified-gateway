@@ -1,6 +1,0 @@
-# Certificates HAProxy loaded, as read from the runtime API (not a Kubernetes status).
-certificates:
-- storageName: certs/e2e-tests-ingress/of/hug_e2e-tests-ingress_offload.pem
-  subject: /CN=offload.haproxy
-- storageName: certs/e2e-tests-ingress/of/hug_e2e-tests-ingress_offload2.pem
-  subject: /CN=offload2.haproxy
