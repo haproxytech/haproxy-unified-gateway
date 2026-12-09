@@ -1,0 +1,59 @@
+# FrontendPolicy.status, as published by the controller; condition message
+# and lastTransitionTime are not asserted.
+rules:
+- ancestors:
+  - ancestorRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: late-gateway
+      namespace: e2e-tests-frontendpolicy
+      sectionName: http
+    conditions:
+    - observedGeneration: 1
+      reason: GatewayNotFound
+      status: "False"
+      type: Accepted
+    controllerName: gate.haproxy.org/hug
+  name: missing-gateway
+- ancestors:
+  - ancestorRef:
+      group: gateway.networking.k8s.io
+      kind: ListenerSet
+      name: late-listenerset
+      namespace: e2e-tests-frontendpolicy
+      sectionName: http
+    conditions:
+    - observedGeneration: 1
+      reason: ListenerSetNotFound
+      status: "False"
+      type: Accepted
+    controllerName: gate.haproxy.org/hug
+  name: missing-listenerset
+- ancestors:
+  - ancestorRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-a
+      namespace: e2e-tests-frontendpolicy
+      sectionName: absent
+    conditions:
+    - observedGeneration: 1
+      reason: SectionNotFound
+      status: "False"
+      type: Accepted
+    controllerName: gate.haproxy.org/hug
+  name: missing-section
+- ancestors:
+  - ancestorRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-b
+      namespace: e2e-tests-frontendpolicy
+      sectionName: http
+    conditions:
+    - observedGeneration: 1
+      reason: FrontendCRNotFound
+      status: "False"
+      type: Accepted
+    controllerName: gate.haproxy.org/hug
+  name: missing-frontend

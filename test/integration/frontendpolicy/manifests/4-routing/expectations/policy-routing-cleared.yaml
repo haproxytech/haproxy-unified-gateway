@@ -1,0 +1,3 @@
+# FrontendPolicy.status, as published by the controller; condition message
+# and lastTransitionTime are not asserted.
+{}

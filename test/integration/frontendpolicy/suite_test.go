@@ -15,24 +15,32 @@
 package frontendpolicy
 
 import (
+	"net/http"
 	"path"
 	"testing"
-	"time"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
+	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"github.com/stretchr/testify/suite"
 	corev1 "k8s.io/api/core/v1"
 )
 
 const (
-	policyNamespace  = "test"
-	conditionTimeout = 30 * time.Second
-	pollInterval     = 100 * time.Millisecond
+	// policyNamespace holds the Frontend, FrontendPolicy and HugConf resources.
+	policyNamespace = "test"
+	// templatedHTTPPort is the template port the Gateways listen on; the harness
+	// maps it to a per-run port in manifests and requests.
+	//
+	// The fixtures that must name the suite's own namespace do so literally
+	// ("e2e-tests-frontendpolicy"): namespaces are not substituted in
+	// expectations or manifests (see test/integration/README.md).
+	templatedHTTPPort = 31081
 )
 
 type FrontendPolicySuite struct {
 	base.BaseSuite
+	client           *httpclient.Client
 	resourcesStopped bool
 }
 
@@ -60,14 +68,47 @@ func (s *FrontendPolicySuite) SetupSuite() {
 	s.BaseSuite.SetupSuite("", 0)
 	s.Require().NoError(s.IntTest().Client.Create(s.IntTest().Ctx, &corev1.Namespace{Name: policyNamespace}))
 	s.CreateFixtures(path.Join(utils.GetCRDFixturePath(), "1-attachments"), nil)
-	s.createFrontend("primary", 200, 17001)
-	s.createFrontend("alternative", 203, 17003)
-	s.createPolicy("selected",
-		s.rule("first", "Gateway", "gateway-a", "http", "primary"),
-		s.rule("second", "Gateway", "gateway-b", "http", "alternative"))
+	s.client = s.NewHTTPClient(templatedHTTPPort)
 }
 
 func (s *FrontendPolicySuite) TearDownSuite() {
 	s.BaseSuite.TearDownSuite()
 	s.resourcesStopped = true
+}
+
+// applyPolicyFixtures applies manifests to the policy namespace ("test"), where
+// the Frontend, FrontendPolicy and HugConf resources live.
+func (s *FrontendPolicySuite) applyPolicyFixtures(fixtures string, names ...string) {
+	fixturePath := path.Join(utils.GetCRDFixturePath(), fixtures)
+	s.CreateFixturesInNamespace(fixturePath, policyNamespace, names)
+}
+
+// applyClusterFixtures applies manifests to the suite's namespace: the
+// Gateways, ListenerSets and HTTPRoutes that the policy targets.
+func (s *FrontendPolicySuite) applyClusterFixtures(fixtures string, names ...string) {
+	fixturePath := path.Join(utils.GetCRDFixturePath(), fixtures)
+	s.CreateFixtures(fixturePath, names)
+}
+
+// cleanupPolicyFixtures deletes the named manifests from the policy namespace.
+func (s *FrontendPolicySuite) cleanupPolicyFixtures(fixtures string, names ...string) {
+	s.CleanupFixturesInNamespace(path.Join(utils.GetCRDFixturePath(), fixtures), policyNamespace, names)
+}
+
+// expectationPath names one expectation file of a fixture directory.
+func expectationPath(fixtures, name string) string {
+	return path.Join(utils.GetCRDFixturePath(), fixtures, "expectations", name)
+}
+
+// expectPolicyResponse asserts what the shared HTTP frontend answers for host.
+// An empty policyHeader means the response must not carry the header a Frontend
+// CR sets through its after-response rules.
+func (s *FrontendPolicySuite) expectPolicyResponse(host string, wantStatus int, wantHeader string) {
+	want := httpclient.Expectation{
+		Status: wantStatus,
+		Check: func(response httpclient.Response) bool {
+			return response.Header.Get("X-Frontend-Policy") == wantHeader
+		},
+	}
+	s.ExpectHTTP(s.client, httpclient.Request{Method: http.MethodGet, Host: host, Path: "/"}, want)
 }

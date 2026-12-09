@@ -1,0 +1,17 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: Frontend
+metadata:
+  name: routing
+spec:
+  acl_list:
+    - acl_name: policy_path
+      criterion: path_beg
+      value: /policied
+  http_request_rule_list:
+    - type: set-header
+      hdr_name: X-Request-Policy
+      hdr_format: routing
+  http_after_response_rule_list:
+    - type: set-header
+      hdr_name: X-Frontend-Policy
+      hdr_format: routing

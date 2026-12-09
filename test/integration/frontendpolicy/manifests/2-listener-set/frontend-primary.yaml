@@ -1,0 +1,9 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: Frontend
+metadata:
+  name: primary
+spec:
+  maxconn: 17001
+  http_request_rule_list:
+    - type: return
+      return_status_code: 200

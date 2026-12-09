@@ -1,0 +1,12 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: Frontend
+metadata:
+  name: primary
+spec:
+  maxconn: 17002
+  http_request_rule_list:
+    - type: set-header
+      hdr_name: X-Policy
+      hdr_format: corrected
+    - type: return
+      return_status_code: 202

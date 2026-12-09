@@ -1,0 +1,42 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: references
+spec:
+  rules:
+    - name: missing-gateway
+      frontendRef:
+        name: primary
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: late-gateway
+          sectionName: http
+    - name: missing-listenerset
+      frontendRef:
+        name: primary
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: ListenerSet
+          namespace: e2e-tests-frontendpolicy
+          name: late-listenerset
+          sectionName: http
+    - name: missing-section
+      frontendRef:
+        name: primary
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-a
+          sectionName: absent
+    - name: missing-frontend
+      frontendRef:
+        name: late-frontend
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-b
+          sectionName: http

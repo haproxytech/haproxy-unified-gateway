@@ -1,0 +1,14 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata:
+  name: conflicting
+spec:
+  parentRef:
+    name: gateway-a
+  listeners:
+    # Same port and hostname as the Gateway's own listener: the Gateway's
+    # listener comes first in the merged list, so this entry is refused.
+    - name: http
+      port: 31081
+      protocol: HTTP
+      hostname: a.frontend-policy.example

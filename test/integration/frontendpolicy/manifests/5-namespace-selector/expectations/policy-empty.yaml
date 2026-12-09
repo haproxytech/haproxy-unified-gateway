@@ -1,0 +1,15 @@
+# FrontendPolicy.status, as published by the controller; condition message
+# and lastTransitionTime are not asserted.
+rules:
+- ancestors:
+  - ancestorRef:
+      group: ""
+      kind: Namespace
+      name: other
+    conditions:
+    - observedGeneration: 1
+      reason: NoTargets
+      status: "False"
+      type: Accepted
+    controllerName: gate.haproxy.org/hug
+  name: no-target

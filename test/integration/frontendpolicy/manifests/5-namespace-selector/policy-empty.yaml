@@ -1,0 +1,11 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: empty-policy
+spec:
+  rules:
+    - name: no-target
+      frontendRef:
+        name: zone
+      targetNamespaces:
+        - other

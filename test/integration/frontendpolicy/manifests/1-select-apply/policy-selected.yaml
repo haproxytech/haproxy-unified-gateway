@@ -1,0 +1,25 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: selected
+spec:
+  rules:
+    - name: first
+      frontendRef:
+        name: primary
+      targetRefs:
+        # The Gateways live in the suite namespace, not in the policy namespace.
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-a
+          sectionName: http
+    - name: second
+      frontendRef:
+        name: alternative
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-b
+          sectionName: http

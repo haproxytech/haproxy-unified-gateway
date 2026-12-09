@@ -1,0 +1,17 @@
+# FrontendPolicy.status, as published by the controller; condition message
+# and lastTransitionTime are not asserted.
+rules:
+- ancestors:
+  - ancestorRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-a
+      namespace: e2e-tests-frontendpolicy
+      sectionName: http
+    conditions:
+    - observedGeneration: 1
+      reason: FrontendCRNotFound
+      status: "False"
+      type: Accepted
+    controllerName: gate.haproxy.org/hug
+  name: route
