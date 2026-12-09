@@ -166,7 +166,7 @@ Defines three resources applied together:
 
 The MR job takes about 20 minutes because the suite is sequential: the per-Gateway
 deployer starts one controller per Gateway and the suite may not run its tests in
-parallel (see [conformance.md](conformance.md#architecture--per-gateway-deployer)).
+parallel (see [conformance.md](conformance.md#architecture--sequential-mode-per-gateway-deployer)).
 Splitting the suite is what shortens the run, so the MR job is fanned out over the
 shards declared in [`.gitlab/conformance-jobs.yml`](../.gitlab/conformance-jobs.yml):
 
@@ -200,6 +200,28 @@ A shard is told which tests to **skip**, not which to run:
 Because every shard report is partial, only the nightly and the release
 (`conformance-publish`) jobs run the whole suite; they are not sharded. The trigger
 job keeps the unsuffixed name, so a green MR still means every shard passed.
+
+### The shared-mode run
+
+Alongside the per-Gateway shards, the same child pipeline renders one
+`conformance-parallel-GW-API-1_7_0` job: one controller serves every Gateway and
+the suite's `Parallel` tests overlap, HTTP only until the TLS port dispatch
+lands. It is one shard on purpose — the point is overlap inside one data plane,
+not spreading tests across clusters — and it is `allow_failure: true` until the
+mode is proven in CI.
+
+The job set declares its harness mode as job variables (`HUG_TEST_NO_DEPLOYER`,
+`HUG_TEST_PARALLEL`, `HUG_TEST_HTTP_ONLY`, and an empty `HUG_TEST_LISTENERSET`);
+`conformance-run-job` passes them through the in-cluster Job, and the test binary
+reads them. The set also forces `skip_tests: [HTTPRouteMultipleGateways]`: with
+one shared address its two subtests are indistinguishable. The per-Gateway
+shards still run that test.
+
+Shared mode has no deployer to create controller pods, so the default controller
+from `example/deploy/hug-conformance-ci/controller.yaml` serves every Gateway.
+That manifest sets `GWAPI_COMPAT=1`, the same setting the deployer puts on the
+controllers it creates: the suite expects `500`, not `404`, when a matched rule
+cannot forward.
 
 ---
 
@@ -278,8 +300,8 @@ one document, which is the run the report diff compares.
 
 | Pipeline | Runs the suite as | Report |
 |---|---|---|
-| Merge request | six shards, fail closed | partial, one per shard |
-| Push to a branch | six shards, fail closed | partial, one per shard |
+| Merge request | six per-Gateway shards, fail closed; one shared-mode job, non-blocking | partial, one per shard; one shared-mode report |
+| Push to a branch | six per-Gateway shards, fail closed; one shared-mode job, non-blocking | partial, one per shard; one shared-mode report |
 | Nightly schedule | six shards, `allow_failure: true` | merged JUnit, then the diff |
 | Tag `v*` | `conformance-publish` only | one complete report |
 

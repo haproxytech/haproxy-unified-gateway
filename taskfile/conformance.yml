@@ -176,6 +176,9 @@ tasks:
       HUG_IMPLEMENTATION_VERSION: '{{default "" .HUG_IMPLEMENTATION_VERSION}}'
       HUG_CONTROLLER_IMAGE_TAG: '{{default "latest" .HUG_CONTROLLER_IMAGE_TAG}}'
       HUG_TEST_LISTENERSET: '{{default "" .HUG_TEST_LISTENERSET}}'
+      HUG_TEST_NO_DEPLOYER: '{{default "" .HUG_TEST_NO_DEPLOYER}}'
+      HUG_TEST_PARALLEL: '{{default "" .HUG_TEST_PARALLEL}}'
+      HUG_TEST_HTTP_ONLY: '{{default "" .HUG_TEST_HTTP_ONLY}}'
     cmds:
       - |
         # 1. Apply the job
@@ -186,6 +189,9 @@ tasks:
           -e "s|\${HUG_IMPLEMENTATION_VERSION}|{{.HUG_IMPLEMENTATION_VERSION}}|g" \
           -e "s|\${HUG_CONTROLLER_IMAGE_TAG}|{{.HUG_CONTROLLER_IMAGE_TAG}}|g" \
           -e "s|\${HUG_TEST_LISTENERSET}|{{.HUG_TEST_LISTENERSET}}|g" \
+          -e "s|\${HUG_TEST_NO_DEPLOYER}|{{.HUG_TEST_NO_DEPLOYER}}|g" \
+          -e "s|\${HUG_TEST_PARALLEL}|{{.HUG_TEST_PARALLEL}}|g" \
+          -e "s|\${HUG_TEST_HTTP_ONLY}|{{.HUG_TEST_HTTP_ONLY}}|g" \
           example/deploy/hug-conformance-ci/conformance-job.yaml | /{{.kubectl}} apply -f -
 
         # 2. Wait for success OR failure (Timeout after 90m)
@@ -560,6 +566,11 @@ tasks:
       # before any traffic scenario. One deadline for the whole set; the error
       # includes their Services so a dead local LoadBalancer provider is visible.
       CONFORMANCE_GATEWAY_ADDRESS_TIMEOUT: '{{default "60s" .CONFORMANCE_GATEWAY_ADDRESS_TIMEOUT}}'
+      # Harness modes, read by the test binary. Passed as vars so a wrapper task
+      # (conformance-run-shared) reaches them; empty means the default mode.
+      HUG_TEST_NO_DEPLOYER: '{{default "" .HUG_TEST_NO_DEPLOYER}}'
+      HUG_TEST_PARALLEL: '{{default "" .HUG_TEST_PARALLEL}}'
+      HUG_TEST_HTTP_ONLY: '{{default "" .HUG_TEST_HTTP_ONLY}}'
     cmds:
       - |
         # Every run keeps its own directory. A campaign takes minutes and its report is the only
@@ -578,6 +589,9 @@ tasks:
 
         if CONFORMANCE_REPORT_OUTPUT="$REPORT" \
           CONFORMANCE_GATEWAY_ADDRESS_TIMEOUT="{{.CONFORMANCE_GATEWAY_ADDRESS_TIMEOUT}}" \
+          HUG_TEST_NO_DEPLOYER="{{.HUG_TEST_NO_DEPLOYER}}" \
+          HUG_TEST_PARALLEL="{{.HUG_TEST_PARALLEL}}" \
+          HUG_TEST_HTTP_ONLY="{{.HUG_TEST_HTTP_ONLY}}" \
           $(check-go-tool {{.GOTESTSUM}}) \
             --format-icons=hivis \
             --format={{.FORMAT}} \
@@ -597,6 +611,29 @@ tasks:
         fi
         go run ./cmd/junit-report/main.go "$JUNIT" "$JUNIT_HTML" || true
         exit ${RUN_STATUS}
+
+  conformance-run-shared:
+    desc: "run the conformance suite in shared mode: one controller serves every Gateway, HTTP only"
+    deps:
+      - task: check-kubectl
+    vars:
+      kubectl: "{{.TMP}}/kubectl/{{.KUBECTL_VERSION}}/kubectl"
+      # Every Gateway shares one address in this mode, so the test that needs
+      # each parent Gateway to be independently addressable cannot pass. The
+      # merged-mode implementations skip it for the same reason (Traefik, APISIX).
+      CONFORMANCE_SKIP_TESTS: '{{default "HTTPRouteMultipleGateways" .CONFORMANCE_SKIP_TESTS}}'
+    cmds:
+      # The per-Gateway deployer gives every controller it creates this setting;
+      # the shared run is served by the default controller instead, so it needs
+      # the same one. Idempotent: an unchanged env triggers no rollout.
+      - /{{.kubectl}} set env deployment/haproxy-unified-gateway -n haproxy-unified-gateway GWAPI_COMPAT=1
+      - /{{.kubectl}} rollout status deployment/haproxy-unified-gateway -n haproxy-unified-gateway --timeout=120s
+      - task: conformance-run
+        vars:
+          CONFORMANCE_SKIP_TESTS: '{{.CONFORMANCE_SKIP_TESTS}}'
+          HUG_TEST_NO_DEPLOYER: "1"
+          HUG_TEST_PARALLEL: "1"
+          HUG_TEST_HTTP_ONLY: "1"
 
   conformance-report:
     desc: "print passed/skipped/failed summary from a JUnit XML report (defaults to the most recent local run)"

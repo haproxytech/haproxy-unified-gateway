@@ -77,6 +77,12 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
+            # The suite expects 500, not 404, when a matched rule cannot forward
+            # (no backendRefs, or invalid ones). The per-Gateway deployer sets this
+            # on every controller it creates; the shared-mode run is served by this
+            # default controller, so it needs the same setting.
+            - name: GWAPI_COMPAT
+              value: "1"
 ---
 apiVersion: v1
 kind: Service

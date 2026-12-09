@@ -60,6 +60,48 @@ func TestBuildPipelineCoversEveryTestExactlyOnce(t *testing.T) {
 	}
 }
 
+// A set that selects another harness mode carries its variables into every
+// shard, and its forced skips apply even to the shard that owns the test.
+func TestJobSetEnvAndForcedSkipsReachEveryShard(t *testing.T) {
+	jobs := []JobSet{{
+		Name:   "conformance-parallel-GW-API-1_7_0",
+		Stage:  "conformance-tests",
+		When:   whenMROrPush,
+		Shards: 2,
+		Env: map[string]string{
+			"HUG_TEST_NO_DEPLOYER": "1",
+			"HUG_TEST_PARALLEL":    "1",
+		},
+		SkipTests: []string{"A1"},
+	}}
+	p := buildPipeline(jobs, sevenTests())
+	require.Len(t, p.Legs, 2)
+
+	for _, l := range p.Legs {
+		assert.Equal(t, "1", l.Env["HUG_TEST_NO_DEPLOYER"])
+		assert.Equal(t, "1", l.Env["HUG_TEST_PARALLEL"])
+		assert.Contains(t, strings.Split(l.SkipTests, ","), "A1",
+			"the set's forced skip must apply to shard %s too", l.Name)
+	}
+
+	content, err := render(p)
+	require.NoError(t, err)
+	var parsed map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(content), &parsed))
+	for _, name := range []string{
+		"conformance-parallel-GW-API-1_7_0:1/2",
+		"conformance-parallel-GW-API-1_7_0:2/2",
+	} {
+		job, ok := parsed[name].(map[string]any)
+		require.True(t, ok, "job %q missing", name)
+		variables, ok := job["variables"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "1", variables["HUG_TEST_NO_DEPLOYER"])
+		assert.Equal(t, "1", variables["HUG_TEST_PARALLEL"])
+		assert.Contains(t, variables["CONFORMANCE_SKIP_TESTS"], "A1")
+	}
+}
+
 func TestShardTestsDealsRoundRobin(t *testing.T) {
 	assert.Equal(t, [][]string{{"A1", "A4", "A7"}, {"A2", "A5"}, {"A3", "A6"}}, shardTests(sevenTests(), 3))
 }
