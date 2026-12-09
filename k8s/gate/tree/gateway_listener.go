@@ -183,6 +183,18 @@ func (l *Listener) protocolCategory() protocols.ProtocolCategory {
 	return protocols.ProtocolCategories[l.Protocol()]
 }
 
+// servesProtocol reports whether this controller serves the listener's protocol.
+//
+// A listener asking for a protocol the controller does not serve is rejected with
+// UnsupportedProtocol and binds nothing, so it must stay out of conflict detection:
+// it cannot fix a port's category, claim a hostname, or contend for the port, and
+// two such listeners cannot be in conflict with each other. The question is a
+// property of the protocol alone, which is why the conflict pass can answer it
+// while the listener's CheckProtocol is still unset.
+func (l *Listener) servesProtocol() bool {
+	return gateManagedRouteGroupKindsByProtocol.manages(l.Protocol())
+}
+
 // Hostname returns the listener hostname, nil when unset. An unset hostname is a
 // catch-all, and it is a value like any other for conflict purposes: two
 // catch-all listeners on the same port are indistinguishable.

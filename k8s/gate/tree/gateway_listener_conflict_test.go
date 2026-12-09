@@ -418,6 +418,32 @@ func TestComputeListenerConflicts(t *testing.T) {
 				"default/gw2_l1": noConflict,
 			},
 		},
+		{
+			name: "Unsupported protocol - two listeners on one port do not conflict",
+			gateways: []*Gateway{
+				mkGateway("gw1", t1, mkListener("invalid", 1111, gatewayv1.ProtocolType("INVALID"), nil)),
+				mkGateway("gw2", t2, mkListener("invalid", 1111, gatewayv1.ProtocolType("INVALID"), nil)),
+			},
+			expected: map[string]conflictKinds{
+				// Neither listener binds anything: the port is not taken by the
+				// first one, so the second one does not lose it.
+				"default/gw1_invalid": noConflict,
+				"default/gw2_invalid": noConflict,
+			},
+		},
+		{
+			name: "Unsupported protocol - an unserved listener does not make a served one conflict",
+			gateways: []*Gateway{
+				mkGateway("gw1", t1, mkListener("invalid", 1111, gatewayv1.ProtocolType("INVALID"), nil)),
+				mkGateway("gw2", t2, mkListener("http", 1111, gatewayv1.HTTPProtocolType, nil)),
+			},
+			expected: map[string]conflictKinds{
+				// The unserved listener does not fix the port's category either:
+				// the HTTP listener does, and agrees with itself.
+				"default/gw1_invalid": noConflict,
+				"default/gw2_http":    noConflict,
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -678,6 +704,22 @@ func TestDetectProtocolConflicts(t *testing.T) {
 		assert.Equal(t, protocols.ProtocolCategorySecure, b.ControllerStore.protocolCategoryByPort[80],
 			"the secure listener came first, so the port is secure")
 		assert.Equal(t, protocolConflict, b.ControllerStore.conflictsByPort[80][keyOf(gw, "http")])
+	})
+
+	t.Run("an unserved protocol does not fix the port's category", func(t *testing.T) {
+		gw := mkGateway("gw1",
+			mkListener("invalid", 1111, gatewayv1.ProtocolType("INVALID")),
+			mkListener("http", 1111, gatewayv1.HTTPProtocolType),
+		)
+		b := newBuilder()
+
+		b.detectProtocolConflicts(groupListenersByPort([]*Gateway{gw}))
+
+		assert.Equal(t, protocols.ProtocolCategoryInsecure, b.ControllerStore.protocolCategoryByPort[1111],
+			"an unserved listener claims nothing, so the served one decides")
+		assert.Equal(t, noConflict, b.ControllerStore.conflictsByPort[1111][keyOf(gw, "invalid")],
+			"it still gets its entry: totality is what makes the verdict diff sound")
+		assert.Equal(t, noConflict, b.ControllerStore.conflictsByPort[1111][keyOf(gw, "http")])
 	})
 
 	t.Run("ports are independent", func(t *testing.T) {

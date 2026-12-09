@@ -168,25 +168,34 @@ func groupListenersByPort(sortedGws []*Gateway) map[gatewayv1.PortNumber][]*List
 // the other had written -- an invariant spread over two places, verified nowhere,
 // and breakable in silence by a change to either.
 //
-// No listener is withheld from the following pass either. Excluding the ones that
-// conflict on protocol is what made the composite case unreachable: a listener that
-// never meets the hostname pass cannot accumulate two kinds, so ListenerConflict --
-// the Gateway API's reason for exactly that case -- could never be reported.
+// No listener that *serves* its protocol is withheld from the following pass.
+// Excluding the ones that conflict on protocol is what made the composite case
+// unreachable: a listener that never meets the hostname pass cannot accumulate two
+// kinds, so ListenerConflict -- the Gateway API's reason for exactly that case --
+// could never be reported. A listener on a protocol this controller does not serve
+// is the one exception, and it is a different question: it binds nothing at all.
 func (b *GatewayBuilderImpl) detectProtocolConflicts(listenersByPort map[gatewayv1.PortNumber][]*Listener) {
 	for port, listeners := range listenersByPort {
 		conflictsOnPort := make(conflictsByListener, len(listeners))
 		b.ControllerStore.conflictsByPort[port] = conflictsOnPort
 
 		for _, listener := range listeners {
-			portCategory, decided := b.ControllerStore.protocolCategoryByPort[port]
-			if !decided {
-				portCategory = listener.protocolCategory()
-				b.ControllerStore.protocolCategoryByPort[port] = portCategory
-			}
-
+			// A listener asking for a protocol this controller does not serve
+			// binds nothing. It neither fixes the port's category nor contends
+			// for it, and it keeps its entry as the empty set so the table stays
+			// total. Letting it decide the category would be worse than a wrong
+			// claim: the first claimant wins, so an unserved listener could make
+			// every served listener on the port look like the divergent one.
 			var conflicts conflictKinds
-			if listener.protocolCategory() != portCategory {
-				conflicts |= conflictOnProtocol
+			if listener.servesProtocol() {
+				portCategory, decided := b.ControllerStore.protocolCategoryByPort[port]
+				if !decided {
+					portCategory = listener.protocolCategory()
+					b.ControllerStore.protocolCategoryByPort[port] = portCategory
+				}
+				if listener.protocolCategory() != portCategory {
+					conflicts |= conflictOnProtocol
+				}
 			}
 			conflictsOnPort[listener.Key()] = conflicts
 		}
@@ -254,7 +263,10 @@ func (b *GatewayBuilderImpl) detectHostnameConflicts(listenersByPort map[gateway
 
 	for port, listeners := range listenersByPort {
 		for _, listener := range listeners {
-			if !protocols.CarriesHostname(listener.Protocol()) {
+			// An unserved protocol takes no claim: its listener is rejected on
+			// its protocol, and reporting it as a hostname squatter would replace
+			// that reason with a conflict it cannot act on.
+			if !listener.servesProtocol() || !protocols.CarriesHostname(listener.Protocol()) {
 				continue
 			}
 			claim := hostnameClaim{
@@ -296,7 +308,11 @@ func (b *GatewayBuilderImpl) detectPortConflicts(listenersByPort map[gatewayv1.P
 		conflictsOnPort := b.ControllerStore.conflictsByPort[port]
 		taken := false
 		for _, listener := range listeners {
-			if protocols.CarriesHostname(listener.Protocol()) || conflictsOnPort[listener.Key()].has(conflictOnProtocol) {
+			// An unserved protocol binds nothing, so it neither takes the port
+			// nor is reported as the one that lost it.
+			if !listener.servesProtocol() ||
+				protocols.CarriesHostname(listener.Protocol()) ||
+				conflictsOnPort[listener.Key()].has(conflictOnProtocol) {
 				continue
 			}
 			if taken {
