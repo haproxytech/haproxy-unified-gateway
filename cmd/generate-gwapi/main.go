@@ -295,12 +295,45 @@ tests-GW-API-{{.CI}}:
     - export PATH=$PATH:/root/go/bin
     - mkdir -p $METRICS_OUTPUT_DIR
   script:
-    - GWAPI_VERSION={{.Short}} task test
+    # The shared data plane suite runs as its own job, in parallel with this one.
+    - PKG=$(go list ./... | grep -v '/test/integration/shared$' | paste -sd ' ' -)
+    - GWAPI_VERSION={{.Short}} task test PKG="$PKG"
   artifacts:
     when: always
     paths:
       - junit-report.xml
       - metrics-output/gwapi-{{.CI}}
+    reports:
+      junit: junit-report.xml
+{{end -}}
+{{with last .}}
+tests-shared-GW-API-{{.CI}}:
+{{- if .Experimental}}
+  allow_failure: true
+{{- end}}
+  retry: 2
+  needs: ["diff", "tidy"]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: "$CI_PROJECT_NAMESPACE != 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push'"
+  stage: unit-tests
+  image:
+    name: $HAPROXY_REGISTRY_GO/haproxy-alpine:$HAPROXY_VERSION-go$GO_VERSION
+    entrypoint: [""]
+  tags:
+    - go
+  variables:
+    # No metrics are sampled: the suite asserts server and map state through
+    # the runtime socket, and the metrics report consumes the main job.
+    METRICS_SAMPLE_ENABLED: "0"
+  before_script:
+    - export PATH=$PATH:/root/go/bin
+  script:
+    - GWAPI_VERSION={{.Short}} task test PKG=./test/integration/shared SEQUENTIAL=true
+  artifacts:
+    when: always
+    paths:
+      - junit-report.xml
     reports:
       junit: junit-report.xml
 {{end -}}
