@@ -132,6 +132,13 @@ func (s *MatchConditionsSuite) Test_ConditionalRouteUpdateWithoutReload() {
 	s.CreateFixtures(fixtureDirPath, base)
 	defer s.CleanupFixtures(fixtureDirPath, base)
 
+	// Phase 1's reloads are legitimate, but they only start once the controller
+	// has processed the fixtures. The stability window must not be measured in
+	// the idle gap before that: it would pass there and then hand back a PID the
+	// phase-1 reload is about to replace, blaming phase 2 for it. Waiting for the
+	// route to answer proves the programming landed first.
+	s.expectEcho("dup.haproxy", "/", "", "", nil, http.StatusOK)
+
 	oldPid := s.WaitForNoReloadsAnyMore(10*time.Second, 2*time.Second)
 
 	// Phase 2: the conditional route alone. Same listener, same backends,
