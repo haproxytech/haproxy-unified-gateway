@@ -1,0 +1,15 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: deleted
+spec:
+  rules:
+    - name: route
+      frontendRef:
+        name: deleted
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-a
+          sectionName: http

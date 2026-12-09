@@ -1,0 +1,24 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: replacement
+spec:
+  rules:
+    - name: contribution
+      frontendRef:
+        name: alternative
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: ListenerSet
+          namespace: e2e-tests-frontendpolicy
+          name: contributed
+          sectionName: http
+    - name: gateway
+      frontendRef:
+        name: primary
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-a
+          sectionName: http

@@ -1,0 +1,8 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: Frontend
+metadata:
+  name: incompatible
+spec:
+  # The listener is HTTP; a tcp frontend cannot carry it.
+  mode: tcp
+  maxconn: 17012

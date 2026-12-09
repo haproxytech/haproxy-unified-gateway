@@ -1,0 +1,22 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: precedence
+spec:
+  rules:
+    # The namespace rule comes first: it expands to every Gateway of the
+    # namespace and claims the shared port before the explicit target is seen.
+    - name: whole-namespace
+      frontendRef:
+        name: zone
+      targetNamespaces:
+        - e2e-tests-frontendpolicy
+    - name: explicit
+      frontendRef:
+        name: explicit
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-b
+          sectionName: http

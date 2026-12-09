@@ -1,0 +1,37 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: selected
+spec:
+  rules:
+    - name: first
+      frontendRef:
+        name: primary
+      targetRefs:
+        # The Gateways live in the suite namespace, not in the policy namespace.
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-a
+          sectionName: http
+    - name: second
+      frontendRef:
+        name: alternative
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-b
+          sectionName: http
+    # Appending a rule changes the spec only: the generations test drives the
+    # metadata.generation bump without touching the frontend the first rule
+    # applied.
+    - name: third
+      frontendRef:
+        name: primary
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: ListenerSet
+          namespace: e2e-tests-frontendpolicy
+          name: late-listenerset
+          sectionName: http

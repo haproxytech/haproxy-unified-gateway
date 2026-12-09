@@ -1,0 +1,22 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: shared
+spec:
+  rules:
+    - name: same
+      frontendRef:
+        name: shared
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-a
+    - name: alias
+      frontendRef:
+        name: shared
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-b

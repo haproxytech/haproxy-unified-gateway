@@ -1,0 +1,11 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: zone-policy
+spec:
+  rules:
+    - name: whole-namespace
+      frontendRef:
+        name: zone
+      targetNamespaces:
+        - e2e-tests-frontendpolicy

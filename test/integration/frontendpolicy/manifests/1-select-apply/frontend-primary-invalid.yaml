@@ -1,0 +1,13 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: Frontend
+metadata:
+  name: primary
+spec:
+  maxconn: 17002
+  http_request_rule_list:
+    # The schema and model accept this format; only HAProxy rejects the fetch.
+    - type: set-header
+      hdr_name: X-Policy
+      hdr_format: "%[frontend_policy_unknown_fetch]"
+    - type: return
+      return_status_code: 201

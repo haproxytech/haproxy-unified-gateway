@@ -1,0 +1,24 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: incompatible
+spec:
+  rules:
+    - name: bad
+      frontendRef:
+        name: incompatible
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-a
+          sectionName: http
+    - name: good
+      frontendRef:
+        name: good
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          namespace: e2e-tests-frontendpolicy
+          name: gateway-b
+          sectionName: http

@@ -1,0 +1,9 @@
+apiVersion: gate.v3.haproxy.org/v3
+kind: HugConf
+metadata:
+  name: hugconf
+spec:
+  logging:
+    defaultLevel: Info
+  frontendPolicyRef:
+    name: replacement
