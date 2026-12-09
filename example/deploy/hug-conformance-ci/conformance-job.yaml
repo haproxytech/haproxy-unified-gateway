@@ -48,6 +48,12 @@ spec:
           value: "${HUG_CONTROLLER_IMAGE_TAG}"
         - name: HUG_TEST_LISTENERSET
           value: "${HUG_TEST_LISTENERSET}"
+        - name: HUG_TEST_NO_DEPLOYER
+          value: "${HUG_TEST_NO_DEPLOYER}"
+        - name: HUG_TEST_PARALLEL
+          value: "${HUG_TEST_PARALLEL}"
+        - name: HUG_TEST_HTTP_ONLY
+          value: "${HUG_TEST_HTTP_ONLY}"
       volumes:
       - name: results
         hostPath:

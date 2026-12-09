@@ -23,11 +23,19 @@ import (
 
 // JobSet is one conformance job definition, fanned out over its shards.
 type JobSet struct {
-	Name         string `yaml:"name"`
-	Stage        string `yaml:"stage"`
-	When         string `yaml:"when"`
-	Shards       int    `yaml:"shards"`
-	AllowFailure bool   `yaml:"allow_failure"`
+	// Env adds job variables to every shard of this set. It is how a set selects
+	// a different harness mode (one shared data plane instead of one controller
+	// per Gateway) without changing the shard template.
+	Env   map[string]string `yaml:"env"`
+	Name  string            `yaml:"name"`
+	Stage string            `yaml:"stage"`
+	When  string            `yaml:"when"`
+	// SkipTests names suite tests this set must never run, on top of the tests
+	// the other shards own. A shared-data-plane set uses it for the tests that
+	// require each Gateway to be independently addressable.
+	SkipTests    []string `yaml:"skip_tests"`
+	Shards       int      `yaml:"shards"`
+	AllowFailure bool     `yaml:"allow_failure"`
 	// Report adds one job after the shards that merges their JUnit files and
 	// diffs them against the previous scheduled run.
 	Report bool `yaml:"report"`
@@ -91,6 +99,9 @@ func (j JobSet) validate() error {
 	}
 	if j.When != whenMROrPush && j.When != whenScheduleNightly {
 		return fmt.Errorf("%w %q for job %q", errUnknownWhen, j.When, j.Name)
+	}
+	if _, ok := j.Env[""]; ok {
+		return fmt.Errorf("job %q has an empty variable name", j.Name)
 	}
 	return nil
 }

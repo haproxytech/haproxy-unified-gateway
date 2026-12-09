@@ -126,8 +126,6 @@ func TestConformance(t *testing.T) {
 		features.SupportGatewayAddressEmpty,
 		features.SupportGatewayHTTPListenerIsolation,
 		features.SupportGatewayPort8080,
-		// Core: the GATEWAY-TCP profile's route kind.
-		features.SupportTCPRoute,
 		// Extended: HTTPRoute method and query-param matching, enabled by the
 		// same conditional-candidate machinery as header matching.
 		features.SupportHTTPRouteMethodMatching,
@@ -153,10 +151,25 @@ func TestConformance(t *testing.T) {
 		features.SupportHTTPRouteNamedRouteRule,
 	}
 
+	// HUG_TEST_HTTP_ONLY=1 enrolls only the GATEWAY-HTTP profile: the TLS and
+	// TCP profiles' base manifests are not applied -- so nothing claims a
+	// port for TLS passthrough, which one shared HAProxy cannot multiplex
+	// with termination -- and their features are not unioned in, so the
+	// TLSRoute and TCPRoute tests self-skip. It measures shared-mode routing
+	// determinism without that protocol conflict (see
+	// .test/conformance-parallel/notes.md).
+	httpOnly := os.Getenv("HUG_TEST_HTTP_ONLY") == "1"
+
 	conformanceProfiles := []suite.ConformanceProfileName{
 		suite.GatewayHTTPConformanceProfileName,
-		suite.GatewayTLSConformanceProfileName,
-		suite.GatewayTCPConformanceProfileName,
+	}
+	if !httpOnly {
+		conformanceProfiles = append(conformanceProfiles,
+			suite.GatewayTLSConformanceProfileName,
+			suite.GatewayTCPConformanceProfileName,
+		)
+		// Core: the GATEWAY-TCP profile's route kind.
+		supportedFeatures = append(supportedFeatures, features.SupportTCPRoute)
 	}
 
 	// ListenerSet is a feature the HTTP and TLS profiles carry, not a profile of its own, so
@@ -231,6 +244,15 @@ func TestConformance(t *testing.T) {
 	// immediately visible to the reconciler.
 	ctx, cancel := context.WithCancel(context.Background())
 
+	// HUG_TEST_NO_DEPLOYER=1 skips the per-Gateway deployer: the default
+	// controller keeps serving the whole run, as in production and as other
+	// implementations run the suite. No scale-down, no per-Gateway instances,
+	// hence none of the churn their pod starts and stops inflict on the
+	// whole-namespace readiness checks. It is how the shared model -- one
+	// controller, several Gateways, union routing on merged listeners -- is
+	// measured against the suite.
+	noDeployer := os.Getenv("HUG_TEST_NO_DEPLOYER") == "1"
+
 	deployerConfig := deployer.Config{
 		DeployerNs:       "haproxy-unified-gateway",
 		ControllerImage:  controllerImageFromEnv(),
@@ -239,23 +261,33 @@ func TestConformance(t *testing.T) {
 		WatchNamespaces:  []string{"gateway-conformance-infra", "haproxy-unified-gateway"},
 		ServiceType:      corev1.ServiceType(hugSvcType),
 	}
-	deployerDone, restoreDone, err := deployer.Start(ctx, cfg, deployerConfig)
-	require.NoError(t, err, "starting gateway deployer")
-	fmt.Fprintln(os.Stderr, "conformance: deployer started, waiting for scale-down signal")
-	require.NoError(t, <-deployerDone, "scaling down default controller")
-	fmt.Fprintln(os.Stderr, "conformance: scale-down complete, running suite setup")
+	var restoreDone <-chan struct{}
+	if noDeployer {
+		fmt.Fprintln(os.Stderr, "conformance: HUG_TEST_NO_DEPLOYER set, running against the default controller")
+	} else {
+		deployerDone, done, err := deployer.Start(ctx, cfg, deployerConfig)
+		require.NoError(t, err, "starting gateway deployer")
+		restoreDone = done
+		fmt.Fprintln(os.Stderr, "conformance: deployer started, waiting for scale-down signal")
+		require.NoError(t, <-deployerDone, "scaling down default controller")
+		fmt.Fprintln(os.Stderr, "conformance: scale-down complete, running suite setup")
+	}
 
 	// Always write the report and stop the deployer on test completion, even on
 	// failure. t.Cleanup runs after t.FailNow(), so the report captures whatever
 	// progress was made (partial results, setup failures, etc.).
 	t.Cleanup(func() {
-		waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer waitCancel()
-		if err := deployer.WaitForCleanup(waitCtx, cfg, "haproxy-unified-gateway", "gateway-conformance-infra"); err != nil {
-			t.Logf("waiting for deployer cleanup: %v", err)
+		if !noDeployer {
+			waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer waitCancel()
+			if err := deployer.WaitForCleanup(waitCtx, cfg, "haproxy-unified-gateway", "gateway-conformance-infra"); err != nil {
+				t.Logf("waiting for deployer cleanup: %v", err)
+			}
 		}
 		cancel()
-		<-restoreDone
+		if restoreDone != nil {
+			<-restoreDone
+		}
 		report, err := cSuite.Report()
 		if err != nil {
 			t.Logf("error generating conformance report: %v", err)

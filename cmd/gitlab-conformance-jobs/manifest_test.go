@@ -42,14 +42,33 @@ jobs:
 	assert.Equal(t, mrJobSet(6), manifest.Jobs)
 }
 
+func TestLoadManifestReadsSetEnvAndForcedSkips(t *testing.T) {
+	manifest, err := loadManifest(writeManifest(t, `
+jobs:
+  - name: conformance-parallel-GW-API-1_7_0
+    stage: conformance-tests
+    when: mr_or_push
+    shards: 1
+    env:
+      HUG_TEST_NO_DEPLOYER: "1"
+    skip_tests:
+      - HTTPRouteMultipleGateways
+`))
+	require.NoError(t, err)
+	require.Len(t, manifest.Jobs, 1)
+	assert.Equal(t, map[string]string{"HUG_TEST_NO_DEPLOYER": "1"}, manifest.Jobs[0].Env)
+	assert.Equal(t, []string{"HTTPRouteMultipleGateways"}, manifest.Jobs[0].SkipTests)
+}
+
 func TestLoadManifestRejectsWhatCannotBeRendered(t *testing.T) {
 	for name, body := range map[string]string{
-		"no name":      "jobs:\n  - stage: s\n    when: mr_or_push\n    shards: 2\n",
-		"no stage":     "jobs:\n  - name: j\n    when: mr_or_push\n    shards: 2\n",
-		"no shards":    "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 0\n",
-		"unknown when": "jobs:\n  - name: j\n    stage: s\n    when: schedule\n    shards: 2\n",
-		"missing when": "jobs:\n  - name: j\n    stage: s\n    shards: 2\n",
-		"broken yaml":  "jobs: [",
+		"no name":       "jobs:\n  - stage: s\n    when: mr_or_push\n    shards: 2\n",
+		"no stage":      "jobs:\n  - name: j\n    when: mr_or_push\n    shards: 2\n",
+		"no shards":     "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 0\n",
+		"unknown when":  "jobs:\n  - name: j\n    stage: s\n    when: schedule\n    shards: 2\n",
+		"missing when":  "jobs:\n  - name: j\n    stage: s\n    shards: 2\n",
+		"empty env key": "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 1\n    env:\n      \"\": x\n",
+		"broken yaml":   "jobs: [",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadManifest(writeManifest(t, body))

@@ -26,3 +26,26 @@ jobs:
     shards: 6
     allow_failure: true
     report: true
+
+  # The parallel run measures the shared model: one controller serves every
+  # Gateway and the suite's Parallel-marked tests overlap. HTTP only for now --
+  # TLS needs the mixed-category port dispatch (the third frontend). One shard,
+  # because the point is overlap inside one data plane, not spreading tests
+  # across clusters. Not blocking yet: a new mode should fail loudly before it
+  # fails an MR.
+  - name: conformance-parallel-GW-API-1_7_0
+    stage: conformance-tests
+    when: mr_or_push
+    shards: 1
+    allow_failure: true
+    env:
+      HUG_TEST_NO_DEPLOYER: "1"
+      HUG_TEST_PARALLEL: "1"
+      HUG_TEST_HTTP_ONLY: "1"
+      # The shared run was validated without the ListenerSet campaign.
+      HUG_TEST_LISTENERSET: ""
+    # Every Gateway shares one address in this mode, so a test that needs each
+    # parent Gateway to be independently addressable cannot pass. The sequential,
+    # per-Gateway sets still run it.
+    skip_tests:
+      - HTTPRouteMultipleGateways

@@ -22,12 +22,14 @@ import (
 
 // leg is one generated job: a job set paired with one shard of the suite.
 type leg struct {
+	// Env is the job-set's extra variables, rendered verbatim.
+	Env          map[string]string
 	Name         string
 	Stage        string
 	SkipTests    string
 	Shard        string
-	AllowFailure bool
 	Tests        int
+	AllowFailure bool
 }
 
 // childPipeline is everything the template needs to render.
@@ -73,6 +75,9 @@ stages:
     # Owned by the other shards; the suite skips what it cannot run, and the
     # union of the shards still covers the whole suite.
     CONFORMANCE_SKIP_TESTS: "{{ .SkipTests }}"
+{{- range $key, $value := .Env }}
+    {{ $key }}: "{{ $value }}"
+{{- end }}
 {{ end }}{{ range .Reports }}
 "{{ .Name }}":
   stage: {{ .Stage }}
@@ -130,9 +135,10 @@ func buildPipeline(jobs []JobSet, names []string) childPipeline {
 				Name:         job.Name + ":" + strconv.Itoa(shard+1) + "/" + strconv.Itoa(len(shards)),
 				Stage:        job.Stage,
 				Tests:        len(mine),
-				SkipTests:    skipList(names, mine),
+				SkipTests:    skipList(names, mine, job.SkipTests),
 				Shard:        strconv.Itoa(shard + 1),
 				AllowFailure: job.AllowFailure,
+				Env:          job.Env,
 			})
 		}
 		if job.Report {
@@ -165,17 +171,33 @@ func shardTests(names []string, shards int) [][]string {
 	return filled
 }
 
-// skipList names every test the shard does not own, in upstream order. The
-// suite has no "only these" switch, so a shard is told what to skip.
-func skipList(names, mine []string) string {
+// skipList names every test the shard does not own, in upstream order, plus the
+// set's forced skips. The suite has no "only these" switch, so a shard is told
+// what to skip.
+func skipList(names, mine, forced []string) string {
 	owned := make(map[string]bool, len(mine))
 	for _, name := range mine {
 		owned[name] = true
 	}
-	skipped := make([]string, 0, len(names)-len(mine))
+	mustSkip := make(map[string]bool, len(forced))
+	for _, name := range forced {
+		mustSkip[name] = true
+	}
+	skipped := make([]string, 0, len(names)-len(mine)+len(forced))
+	listed := make(map[string]bool, len(names)+len(forced))
 	for _, name := range names {
-		if !owned[name] {
+		if owned[name] && !mustSkip[name] {
+			continue
+		}
+		skipped = append(skipped, name)
+		listed[name] = true
+	}
+	// A forced skip that the suite no longer carries still has to be named, so a
+	// test renamed upstream cannot silently start running in this set.
+	for _, name := range forced {
+		if !listed[name] {
 			skipped = append(skipped, name)
+			listed[name] = true
 		}
 	}
 	return strings.Join(skipped, ",")
