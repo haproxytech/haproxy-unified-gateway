@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/constants"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 
 	"github.com/imdario/mergo"
 )
@@ -44,16 +46,40 @@ type RuntimeServerStateData struct {
 	Port        int
 }
 
-// runtimeDeleteServers sets deleted servers to MAINT state and then deletes them via the runtime API.
+// runtimeDeleteServers takes deleted servers out of traffic and removes them
+// from the running process. Success is only reported once the state table
+// proves each server absent, or present in maintenance (a draining server that
+// serves nothing and waits for the next reload). Anything uncertain fails the
+// cycle, so a committed configuration -- not a silently ignored error -- is
+// what repairs the process.
 func (b *HaproxyConfMgrImpl) runtimeDeleteServers(backendName string, serverDiffs ServerDiff) error {
 	// If RuntimeUpdateHaproxy is false, the gate library does not need runtime.Runtime and does not perform runtime updates.
-	if !b.params.RuntimeUpdateHaproxy {
+	if !b.params.RuntimeUpdateHaproxy || len(serverDiffs.deleted) == 0 {
 		return nil
 	}
+	reload.Instance().AttemptDynamicServerStateUpdate("backend %s", backendName)
 
-	runtimeServerStateData := make([]RuntimeServerStateData, 0, len(serverDiffs.deleted))
+	serverNames := make([]string, 0, len(serverDiffs.deleted))
 	for serverName := range serverDiffs.deleted {
-		runtimeServerStateData = append(runtimeServerStateData, RuntimeServerStateData{
+		serverNames = append(serverNames, serverName)
+	}
+	slices.Sort(serverNames)
+
+	states, err := b.runtimeServerStates(backendName, serverNames)
+	if err != nil {
+		return b.failServerStateUpdate(backendName, err)
+	}
+
+	// Put every server still present into maintenance before deleting it. The
+	// address is moved aside too, so a server that keeps a connection open
+	// cannot reach a pod whose IP is being reused.
+	toDisable := make([]RuntimeServerStateData, 0, len(serverNames))
+	for _, serverName := range serverNames {
+		state, present := states[serverName]
+		if !present || state.AdminState == "maint" {
+			continue
+		}
+		toDisable = append(toDisable, RuntimeServerStateData{
 			BackendName: backendName,
 			ServerName:  serverName,
 			IP:          "127.0.0.1",
@@ -61,27 +87,93 @@ func (b *HaproxyConfMgrImpl) runtimeDeleteServers(backendName string, serverDiff
 			State:       "maint",
 		})
 	}
-	if len(runtimeServerStateData) != 0 {
-		reload.Instance().AttemptDynamicServerStateUpdate("backend %s", backendName)
-		if err := b.runtimeSetServerAddrAndState(runtimeServerStateData); err != nil {
-			reload.Instance().SetDynamicServerStateUpdateFailure("backend %s", backendName)
-			b.logger.LogAttrs(context.Background(), slog.LevelError, "Runtime update of server state failed",
-				logging.LogAttrError(err))
-			return err
+	if len(toDisable) > 0 {
+		if err := b.runtimeSetServerAddrAndState(toDisable); err != nil {
+			return b.failServerStateUpdate(backendName, err)
 		}
-	}
-	for _, runtimeServerData := range runtimeServerStateData {
-		err := b.runtimeDeleteServer(runtimeServerData.BackendName, runtimeServerData.ServerName)
+		// A command the transport accepted is not proof that maintenance took
+		// effect: probe before treating the servers as out of traffic.
+		states, err = b.runtimeServerStates(backendName, serverNames)
 		if err != nil {
-			b.logger.LogAttrs(context.Background(), slog.LevelError, "Runtime delete of server failed",
-				logging.LogAttrError(err), logging.LogAttrBackendName(runtimeServerData.BackendName),
-				logging.LogAttrServerName(runtimeServerData.ServerName))
-		} else {
-			b.logger.LogAttrs(context.Background(), slog.LevelDebug, "Runtime delete of server success",
-				logging.LogAttrBackendName(runtimeServerData.BackendName),
-				logging.LogAttrServerName(runtimeServerData.ServerName))
+			return b.failServerStateUpdate(backendName, err)
+		}
+		for _, serverName := range serverNames {
+			if state, present := states[serverName]; present && state.AdminState != "maint" {
+				return b.failServerStateUpdate(backendName,
+					fmt.Errorf("server %s/%s is still %s after maintenance", backendName, serverName, state.AdminState))
+			}
 		}
 	}
+
+	var errs utils.Errors
+	for _, serverName := range serverNames {
+		if _, present := states[serverName]; !present {
+			continue
+		}
+		if err := b.removeRuntimeServer(backendName, serverName); err != nil {
+			errs.Add(err)
+		}
+	}
+	if err := errs.Result(); err != nil {
+		return b.failServerStateUpdate(backendName, err)
+	}
+	return nil
+}
+
+// failServerStateUpdate marks the dynamic update as failed so the backend edit
+// path falls back to a reload.
+func (b *HaproxyConfMgrImpl) failServerStateUpdate(backendName string, err error) error {
+	reload.Instance().SetDynamicServerStateUpdateFailure("backend %s", backendName)
+	b.logger.LogAttrs(context.Background(), slog.LevelError, "Runtime update of server state failed",
+		logging.LogAttrError(err), logging.LogAttrBackendName(backendName))
+	return err
+}
+
+// runtimeServerStates probes the running process's server table for the named
+// servers. A backend the process does not know has no servers.
+func (b *HaproxyConfMgrImpl) runtimeServerStates(backendName string, serverNames []string) (map[string]runtimeServerState, error) {
+	table, err := b.executeRuntimeCommand("show servers state " + backendName)
+	if err != nil {
+		if runtimeTargetAbsent(err) {
+			return map[string]runtimeServerState{}, nil
+		}
+		return nil, err
+	}
+	return parseRuntimeServerState(table, backendName, serverNames)
+}
+
+// removeRuntimeServer deletes one server and confirms the result. A refusal
+// while connections drain leaves a server that is in maintenance and therefore
+// serves nothing; it stays for the next reload rather than forcing one here.
+func (b *HaproxyConfMgrImpl) removeRuntimeServer(backendName, serverName string) error {
+	target, err := runtimeServerTarget(backendName, serverName)
+	if err != nil {
+		return err
+	}
+	if _, err := b.executeRuntimeCommand("del server " + target); err != nil {
+		if runtimeTargetAbsent(err) {
+			return nil
+		}
+		var commandError *runtimeCommandError
+		if errors.As(err, &commandError) && strings.Contains(commandError.message, "Only servers in maintenance mode") {
+			// The reply contradicts the maintenance just confirmed: a server
+			// that still accepts traffic must not be filed as safely draining.
+			return fmt.Errorf("server %s refused deletion while not in maintenance: %w", target, err)
+		}
+		b.logger.LogAttrs(context.Background(), slog.LevelInfo, "Runtime delete of server pending",
+			logging.LogAttrError(err), logging.LogAttrBackendName(backendName), logging.LogAttrServerName(serverName))
+		return nil
+	}
+
+	states, err := b.runtimeServerStates(backendName, []string{serverName})
+	if err != nil {
+		return err
+	}
+	if state, present := states[serverName]; present && state.AdminState != "maint" {
+		return fmt.Errorf("server %s is still %s after deletion", target, state.AdminState)
+	}
+	b.logger.LogAttrs(context.Background(), slog.LevelDebug, "Runtime delete of server success",
+		logging.LogAttrBackendName(backendName), logging.LogAttrServerName(serverName))
 	return nil
 }
 
@@ -119,7 +211,7 @@ func (b *HaproxyConfMgrImpl) runtimeSetServerAddrAndState(servers []RuntimeServe
 		cmdBuilder.WriteString(";")
 		// if new commands are added recalculate oneServerCommandSize
 
-		if sb.Len()+cmdBuilder.Len() >= BufferSize {
+		if sb.Len()+cmdBuilder.Len()+len(runtimeCompletionCommand) >= BufferSize {
 			err := b.runRaw(sb, server.BackendName)
 			if err != nil {
 				return err
@@ -141,28 +233,12 @@ func (b *HaproxyConfMgrImpl) runtimeSetServerAddrAndState(servers []RuntimeServe
 }
 
 func (b *HaproxyConfMgrImpl) runRaw(sb strings.Builder, backendName string) error {
-	runtime := b.haproxyClient.RuntimeClient()
-	result, err := runtime.ExecuteRaw(sb.String())
-	if err != nil {
-		return err
+	if sb.Len() == 0 {
+		return nil
 	}
-	if len(result) > 5 {
-		switch result[0:4] {
-		case "[3]:", "[2]:", "[1]:", "[0]:":
-			b.logger.LogAttrs(context.Background(), slog.LevelError, "runtime update failed for "+backendName, logging.LogAttrBackendName(backendName))
-			err := errors.New("runtime update failed for " + backendName)
-			return err
-		}
-	}
-	return nil
-}
-
-// runtimeDeleteServer deletes a single server from a backend via the runtime API.
-func (b *HaproxyConfMgrImpl) runtimeDeleteServer(backendName, serverName string) error {
-	runtime := b.haproxyClient.RuntimeClient()
-	err := runtime.DeleteServer(backendName, serverName)
-	if err != nil {
-		return err
+	if _, err := b.executeRuntimeCommand(sb.String()); err != nil {
+		b.logger.LogAttrs(context.Background(), slog.LevelError, "runtime update failed for "+backendName, logging.LogAttrBackendName(backendName))
+		return fmt.Errorf("runtime update failed for %s: %w", backendName, err)
 	}
 	return nil
 }
