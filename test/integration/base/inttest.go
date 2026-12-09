@@ -94,6 +94,9 @@ type IntTest struct {
 	HaproxyCfgDir     string
 	RuntimeSocketPath string
 	PIDFilePath       string
+	// ExtraNamespaces are created and watched in addition to Namespace, so a
+	// suite can serve several namespaces from one controller and data plane.
+	ExtraNamespaces []string
 	// EnableIngress opts the controller under test into Kubernetes Ingress
 	// support. Off by default so suites that don't exercise Ingress do not get
 	// the synthetic gateway's extra frontends.
@@ -241,6 +244,12 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	err = test.createNamespace(controllerNs)
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 
+	// Create the extra namespaces the suite serves from the same data plane.
+	for _, ns := range test.ExtraNamespaces {
+		err = test.createNamespace(ns)
+		g.Expect(err).ToNot(gomega.HaveOccurred())
+	}
+
 	gateconfig := config.Configuration{}
 	g.Expect(gateconfig.ApplyDefaults()).To(gomega.Succeed())
 
@@ -310,6 +319,12 @@ func (test *IntTest) StopTestEnv(t *testing.T) {
 	// delete test Namespace
 	err := test.cleanupNamespace(test.Namespace)
 	g.Expect(err).ToNot(gomega.HaveOccurred())
+
+	// delete the extra namespaces
+	for _, ns := range test.ExtraNamespaces {
+		err = test.cleanupNamespace(ns)
+		g.Expect(err).ToNot(gomega.HaveOccurred())
+	}
 
 	// delete the controller namespace
 	err = test.cleanupNamespace(controllerNs)

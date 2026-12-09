@@ -1,0 +1,2 @@
+shared-gamma/gateway-prefix_http/shared-gamma/route-prefix/app/ hug_shared-gamma_echo-app_80__
+shared-gamma/gateway-prefix_http/shared-gamma/route-prefix/app/static/ hug_shared-gamma_echo-static_80__

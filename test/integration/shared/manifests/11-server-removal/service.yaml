@@ -1,0 +1,12 @@
+## The Service stays for the whole case; only its EndpointSlice is removed,
+## so the backend remains and its server is taken out through the runtime.
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-removal
+spec:
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+    protocol: TCP

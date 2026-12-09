@@ -1,0 +1,12 @@
+## A second unserved listener, alone on port 8081 with another Gateway: two
+## listeners that bind nothing must not be reported as conflicting.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-invalid
+spec:
+  gatewayClassName: haproxy
+  listeners:
+  - name: invalid
+    port: 8081
+    protocol: INVALID

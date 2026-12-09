@@ -1,0 +1,18 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-http
+spec:
+  parentRefs:
+  - name: gateway-http
+    sectionName: http
+  hostnames:
+  - http.conflict.example
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: echo-http
+      port: 80

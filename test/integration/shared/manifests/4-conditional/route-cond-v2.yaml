@@ -1,0 +1,23 @@
+## The conditional route updated: only the match value changes, so the new
+## map entry must reach HAProxy through the runtime API, without a reload.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-cond
+spec:
+  parentRefs:
+  - name: gateway-cond
+    sectionName: http
+  hostnames:
+  - cond.example
+  rules:
+  - matches:
+    - headers:
+      - name: X-Match
+        value: "yes2"
+    backendRefs:
+    - name: echo-cond
+      port: 80
+  - backendRefs:
+    - name: echo-default
+      port: 80

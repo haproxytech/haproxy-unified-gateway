@@ -25,10 +25,17 @@ import (
 // StartLocalBackend starts an in-process HTTP backend and publishes its
 // EndpointSlice for the suite's namespace.
 func (b *BaseSuite) StartLocalBackend(opts httpclient.LocalBackendOpts) *httpclient.LocalBackend {
+	return b.StartLocalBackendInNamespace(b.IntTest().Namespace, opts)
+}
+
+// StartLocalBackendInNamespace is StartLocalBackend for one of the suite's
+// extra namespaces, so a suite serving several namespaces can give each its
+// own backend.
+func (b *BaseSuite) StartLocalBackendInNamespace(namespace string, opts httpclient.LocalBackendOpts) *httpclient.LocalBackend {
 	backend := httpclient.NewLocalBackend(httpclient.Env{
 		Ctx:       b.IntTest().Ctx,
 		Client:    b.IntTest().Client,
-		Namespace: b.IntTest().Namespace,
+		Namespace: namespace,
 	}, opts)
 	b.Require().NoError(backend.Start(b.IntTest().Ctx))
 	b.T().Cleanup(func() {
@@ -90,7 +97,7 @@ func (b *BaseSuite) ExpectHTTPSEcho(templatePort int, backend, serverName, host,
 // ExpectHTTP retries the request until it matches want, then fails with the
 // last response's diff.
 func (b *BaseSuite) ExpectHTTP(client *httpclient.Client, req httpclient.Request, want httpclient.Expectation) {
-	b.recordRequest()
+	b.RecordRequest()
 	var got httpclient.Response
 	matched := b.Eventually(func() bool {
 		got = client.Do(req)

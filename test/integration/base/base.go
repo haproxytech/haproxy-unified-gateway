@@ -335,7 +335,7 @@ func (b *BaseSuite) CreateFixtures(fixturePath string, manifestNames []string) {
 	}
 	err := utils.CreateRuntimeObjectsFromYAMLFiles(params)
 	b.Require().NoError(err)
-	b.markRoutingFixture(fixturePath, manifestNames)
+	b.MarkRoutingFixture(fixturePath, manifestNames)
 }
 
 // CleanupFixturesCheckMapFiles is similar to CleanupFixtures, but it takes an additional
@@ -377,7 +377,7 @@ func (b *BaseSuite) CreateFixturesInNamespace(fixturePath, namespace string, man
 	}
 	err := utils.CreateRuntimeObjectsFromYAMLFiles(params)
 	b.Require().NoError(err)
-	b.markRoutingFixture(fixturePath, manifestNames)
+	b.MarkRoutingFixture(fixturePath, manifestNames)
 }
 
 func (b *BaseSuite) CleanupFixtures(fixturePath string, manifestNames []string) {

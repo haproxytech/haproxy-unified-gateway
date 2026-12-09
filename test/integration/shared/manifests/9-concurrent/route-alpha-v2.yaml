@@ -1,0 +1,20 @@
+## The alpha route updated while its neighbours stay in place: only /v2 is
+## served afterwards, and the other namespaces' routes keep answering.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-conc
+spec:
+  parentRefs:
+  - name: gateway-conc
+    sectionName: http
+  hostnames:
+  - alpha.conc.example
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /v2
+    backendRefs:
+    - name: echo-conc
+      port: 80

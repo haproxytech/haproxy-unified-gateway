@@ -1,0 +1,16 @@
+## One Gateway per namespace, all on the same port. The same object names are
+## reused across namespaces, so only the namespace tells the deployments apart.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-conc
+spec:
+  gatewayClassName: haproxy
+  listeners:
+  - name: http
+    port: 8080
+    protocol: HTTP
+    allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: HTTPRoute

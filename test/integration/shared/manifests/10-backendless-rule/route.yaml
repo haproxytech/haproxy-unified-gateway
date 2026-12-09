@@ -1,0 +1,21 @@
+## A rule whose backend does not exist. With GWAPICompat (as the conformance
+## shared run sets it) the rule answers 500, not the legacy 404, so automation
+## can tell "no route" from "route with no usable backend".
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: route-compat
+spec:
+  parentRefs:
+  - name: gateway-compat
+    sectionName: http
+  hostnames:
+  - compat.example
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: missing-backend
+      port: 80

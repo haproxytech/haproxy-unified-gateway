@@ -1,0 +1,16 @@
+## A served listener and an unserved one on the same port. The unserved
+## listener must be rejected on its protocol, not reported as a conflict.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-good
+spec:
+  gatewayClassName: haproxy
+  listeners:
+  - name: http
+    port: 9090
+    protocol: HTTP
+    allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: HTTPRoute

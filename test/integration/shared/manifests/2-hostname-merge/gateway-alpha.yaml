@@ -1,0 +1,17 @@
+## Exact hostname on the first Gateway, wildcard on the second, same port.
+## Both live in the merged frontend and are told apart by Host.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-alpha
+spec:
+  gatewayClassName: haproxy
+  listeners:
+  - name: http
+    port: 8080
+    protocol: HTTP
+    hostname: api.example
+    allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: HTTPRoute
