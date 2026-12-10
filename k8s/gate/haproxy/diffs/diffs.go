@@ -37,7 +37,8 @@ type MergeStrategies struct {
 type GatewayObservedGenerations map[types.NamespacedName]int64
 
 // HaproxyConfResult is the outcome of a single HaproxyConfDiffs processing
-// cycle, sent back to the controller via HaproxyConfDiffs.ResultCh.
+// cycle, sent to the controller on the apply result channel. It exists to patch
+// Kubernetes status: no diff computation reads it.
 type HaproxyConfResult struct {
 	Err                        error
 	GatewayObservedGenerations GatewayObservedGenerations
@@ -48,9 +49,10 @@ type HaproxyConfResult struct {
 }
 
 type HaproxyConfDiffs struct {
-	Created structured.Structured
-	Updated structured.Structured
-	Deleted structured.Structured
+	Created                   structured.Structured
+	Updated                   structured.Structured
+	Deleted                   structured.Structured
+	FrontendPolicyGenerations map[types.NamespacedName]int64
 	// If not nil, it has to be closed
 	// If the gate controller is setup to use runtime commands, it has to be closed after applying the diffs.
 	// If the gate controller is setup to not use runtime commands, it can be closed immediately after having received the diffs.
@@ -64,7 +66,11 @@ type HaproxyConfDiffs struct {
 	ResultCh chan HaproxyConfResult
 
 	MergeStrategies MergeStrategies
-	ReloadNeed      bool
+	// VirtualListenerNamesWithFrontendPolicy and FrontendPolicyGenerations
+	// travel with the set so the applier can echo them in the result of the
+	// attempt that carries it.
+	VirtualListenerNamesWithFrontendPolicy []string
+	ReloadNeed                             bool
 }
 
 // IsConfigEmpty returns true if the HaproxyConfDiffs (excluding the cert and certList) is empty.

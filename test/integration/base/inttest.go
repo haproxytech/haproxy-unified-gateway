@@ -39,6 +39,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	gate "github.com/haproxytech/haproxy-unified-gateway/k8s/gate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
@@ -254,6 +255,8 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	test.HaproxyCfgDir = gateconfig.HaproxyParams.CfgDir
 	test.RuntimeSocketPath = gateconfig.HaproxyParams.RuntimeSocket
 	applierReload := reload.NewRecorder(gateconfig.Logger)
+	applyResultsCh := make(chan diffs.HaproxyConfResult, 64)
+	gateconfig.ApplyResultChannel = applyResultsCh
 	haproxyClient, err := hapapi.New(gateconfig.Logger, applierReload, gateconfig.HaproxyParams.CfgDir,
 		gateconfig.HaproxyParams.MainCfgFile, gateconfig.HaproxyParams.HaproxyBinary, gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile)
 	if err != nil {
@@ -274,12 +277,12 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	// // Start Haproxy App manager
 	haproxyAppManager, err := haproxymgr.NewAppManager(test.Ctx, &wg,
 		gateconfig.TransferHaproxyConfChannel,
-		// runtimeClientCh,
+		applyResultsCh,
+		gateconfig.InitialStructuredHaproxyConf,
 		haproxyClient, p,
 		params,
 		gateconfig.Logger,
-		mapsStorage,
-		applierReload)
+		mapsStorage)
 	if err != nil {
 		panic(err)
 	}

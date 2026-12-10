@@ -15,7 +15,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -46,11 +45,10 @@ type EventHandler interface {
 	// HandleEventBatch handles a batch of events.
 	// EventBatch can include duplicated events.
 	HandleEventBatch(ctx context.Context, batch events.EventBatch)
-	// HasConfigurationToRetry reports whether an earlier batch left a
-	// configuration that must be applied again. It lets the event loop run a batch
-	// that carries no event: a retry that waited for a resource to change would
-	// never run in a cluster that simply stayed broken for a while.
-	HasConfigurationToRetry() bool
+	// ResultsReady is pinged when an apply result is queued. It lets the event
+	// loop run a batch that carries no event so statuses are patched without
+	// waiting for the sync period.
+	ResultsReady() <-chan struct{}
 }
 
 type GateTreeConfig struct {
@@ -64,6 +62,7 @@ type GateTreeConfig struct {
 	LogCategoryFilterHandler   *logging.CategoryFilterHandler
 	ExtractGVK                 utilsk8s.ExtractGVK
 	TransferHaproxyConfChannel chan diffs.HaproxyConfDiffs
+	ApplyResultChannel         <-chan diffs.HaproxyConfResult
 	//  Namespace and name of the controller conf CRD
 	ControllerConfNsName types.NamespacedName
 	// ControllerName
@@ -94,9 +93,13 @@ type eventHandlerImpl struct {
 	statusUpdater        status.StatusUpdater
 	hugServiceReconciler *hugservice.ServiceReconciler
 	logger               *slog.Logger
+	resultsReady         chan struct{}
+	pendingResults       []diffs.HaproxyConfResult
 	config               GateTreeConfig
 	treeBuilder          GateTreeBuilder
 	statusOnce           sync.Once
+	applyResultsOnce     sync.Once
+	resultsMu            sync.Mutex
 }
 
 // NewEventHandlerImpl creates a new eventHandlerImpl.
@@ -163,14 +166,54 @@ func NewEventHandlerImpl(
 			gateTreeConfig.DisableIPv4,
 			gateTreeConfig.DisableIPv6,
 		)),
-		logger: gateTreeConfig.BaseLogger.With(logging.LogAttrCategory(logging.LogCategoryBatch)),
+		logger:       gateTreeConfig.BaseLogger.With(logging.LogAttrCategory(logging.LogCategoryBatch)),
+		resultsReady: make(chan struct{}, 1),
 	}
 
 	return handler
 }
 
-func (h *eventHandlerImpl) HasConfigurationToRetry() bool {
-	return h.haproxyConfBuilder.HasConfigurationToRetry()
+// ResultsReady is pinged when an apply result is queued. The event loop runs a
+// batch on it so statuses are patched without waiting for the sync period.
+func (h *eventHandlerImpl) ResultsReady() <-chan struct{} {
+	return h.resultsReady
+}
+
+// collectApplyResults owns the receive side of the apply result channel. It
+// queues results for the batch goroutine, which is the only consumer of the
+// GateTree; the collector itself touches no tree state.
+func (h *eventHandlerImpl) collectApplyResults(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case result := <-h.config.ApplyResultChannel:
+			h.resultsMu.Lock()
+			h.pendingResults = append(h.pendingResults, result)
+			h.resultsMu.Unlock()
+			select {
+			case h.resultsReady <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+// drainApplyResults applies every result already queued. It never waits: a
+// result that arrives later is picked up by the next batch.
+func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
+	for {
+		h.resultsMu.Lock()
+		if len(h.pendingResults) == 0 {
+			h.resultsMu.Unlock()
+			return
+		}
+		result := h.pendingResults[0]
+		h.pendingResults = h.pendingResults[1:]
+		h.resultsMu.Unlock()
+
+		h.applyResult(ctx, result)
+	}
 }
 
 func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.EventBatch) {
@@ -224,6 +267,7 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 	// do not block the current reconciliation loop.
 	// ---------------
 	h.statusOnce.Do(func() { h.statusUpdater.Start(ctx) })
+	h.applyResultsOnce.Do(func() { go h.collectApplyResults(ctx) })
 	// Prepare the status updates from the Tree
 	statusUpdates := h.statusUpdater.PrepareStatusUpdate(ctx, gatetree.GatewayClasses, gatetree.Gateways, gatetree.HTTPRoutes, gatetree.TLSRoutes)
 	// Now process them
@@ -232,21 +276,23 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 	if !haproxyConfDiffs.IsConfigEmpty() || haproxyConfDiffs.ReloadNeed {
 		if h.config.TransferHaproxyConfChannel != nil {
 			h.logger.LogAttrs(context.Background(), slog.LevelInfo, "[sending] CONTROLLER => HUG: DIFFS")
-			haproxyConfDiffs.Done = make(chan struct{})
-			haproxyConfDiffs.ResultCh = make(chan diffs.HaproxyConfResult, 1)
 			transferStart := time.Now()
-			h.config.TransferHaproxyConfChannel <- haproxyConfDiffs
-			h.waitDone(haproxyConfDiffs.Done)
+			select {
+			case h.config.TransferHaproxyConfChannel <- haproxyConfDiffs:
+			case <-ctx.Done():
+				return
+			}
 			metrics.ConfigTransferDuration.Observe(time.Since(transferStart).Seconds())
-			h.logger.LogAttrs(context.Background(), slog.LevelInfo, "[received] HUG => CONTROLLER: DIFFS (Done)")
 
-			// Forward the HUG result back as status feedback to the relevant Gateway/Route objects.
-			h.processResultFromDiffApplication(ctx, haproxyConfDiffs.ResultCh)
 		}
 	}
 
 	// Reconcile Hug service Ports
 	h.hugServiceReconciler.ReconcilePorts(ctx, gatetree.VirtualListeners)
+
+	// Apply the results that arrived while this batch ran. The result is only
+	// status feedback; nothing above depends on it.
+	h.drainApplyResults(ctx)
 }
 
 func (h *eventHandlerImpl) processBatch(batch events.EventBatch) bool {
@@ -285,61 +331,19 @@ func (h *eventHandlerImpl) updateClusterStore(event any) {
 	}
 }
 
-// waitDoneTimeout is the maximum time to wait for Done to be closed after
-// sending diffs to HUG.
-const waitDoneTimeout = 30 * time.Second
-
-// waitDone blocks until done is closed or waitDoneTimeout elapses, logging a
-// warning in the latter case.
-func (h *eventHandlerImpl) waitDone(done <-chan struct{}) {
-	select {
-	case <-done:
-	case <-time.After(waitDoneTimeout):
-		h.logger.LogAttrs(
-			context.Background(), slog.LevelWarn,
-			"timed out waiting for Done signal from HUG",
-		)
+// applyResult stamps the listener Programmed conditions and the resource
+// statuses from one apply result. Results are advisory: nothing here feeds back
+// into the diff computation, so a late result can neither replay nor drop a set.
+func (h *eventHandlerImpl) applyResult(ctx context.Context, result diffs.HaproxyConfResult) {
+	h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", result))
+	gatetree := h.treeBuilder.GetTree()
+	for gwKey, gen := range result.GatewayObservedGenerations {
+		gatetree.UpdateListenerProgrammedCondition(gwKey, gen, result.Err)
 	}
-}
-
-// applyResultTimeout is the maximum time to wait for a result on ResultCh
-// after Done has been closed. The result may arrive slightly after Done in some
-// implementations, so we give a short grace period before giving up.
-const applyResultTimeout = 5 * time.Second
-
-// processResultFromDiffApplication waits up to applyResultTimeout for the result
-// of applying the configuration diffs, stamps the listener Programmed conditions
-// and the resource statuses from it, and hands the outcome to the configuration
-// manager so that a cycle that was not applied is kept and retried.
-func (h *eventHandlerImpl) processResultFromDiffApplication(
-	ctx context.Context, resultsFromTheApply chan diffs.HaproxyConfResult,
-) {
-	select {
-	case result := <-resultsFromTheApply:
-		h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result ", slog.Any("result", result))
-		gatetree := h.treeBuilder.GetTree()
-		for gwKey, gen := range result.GatewayObservedGenerations {
-			gatetree.UpdateListenerProgrammedCondition(gwKey, gen, result.Err)
-		}
-		gateways := gatetree.RLockGateways()
-		updates := h.statusUpdater.PrepareFeedbackStatusUpdate(result, gateways)
-		gatetree.RUnlockGateways()
-		h.statusUpdater.UpdateStatus(ctx, updates)
-		// Record the outcome so that a cycle that was not applied is kept and
-		// retried by the next ComputeDiffs instead of being silently dropped.
-		h.haproxyConfBuilder.RecordDiffApplicationOutcome(result)
-	case <-time.After(applyResultTimeout):
-		// TODO: check with the team
-		h.logger.LogAttrs(
-			context.Background(), slog.LevelWarn,
-			"timed out waiting for result from HUG on ResultCh",
-		)
-		// The outcome is unknown: replay next cycle rather than dropping the
-		// changes, since replaying the same diffs is idempotent.
-		h.haproxyConfBuilder.RecordDiffApplicationOutcome(diffs.HaproxyConfResult{
-			Err: errors.New("timed out waiting for the HAProxy configuration apply result"),
-		})
-	}
+	gateways := gatetree.RLockGateways()
+	updates := h.statusUpdater.PrepareFeedbackStatusUpdate(result, gateways)
+	gatetree.RUnlockGateways()
+	h.statusUpdater.UpdateStatus(ctx, updates)
 }
 
 func (*eventHandlerImpl) recordDiffMetrics(d diffs.HaproxyConfDiffs) {

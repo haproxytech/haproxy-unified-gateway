@@ -44,6 +44,8 @@ type HAProxyClient interface { //nolint:interfacebloat
 	Defaults
 	Global
 	RuntimeClient() runtime.Runtime
+	// Recorder is the reload state this client's apply attempt owns.
+	Recorder() reload.Recorder
 }
 
 type Frontend interface {
@@ -155,6 +157,10 @@ func New(logger *slog.Logger, recorder reload.Recorder, transactionDir, configFi
 		defaultDefaults: defaultDefaults,
 	}
 	return &cn, nil
+}
+
+func (c *clientNative) Recorder() reload.Recorder {
+	return c.reload
 }
 
 func (c *clientNative) APIStartTransaction() error {

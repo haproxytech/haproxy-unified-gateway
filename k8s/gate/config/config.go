@@ -42,6 +42,9 @@ type Configuration struct {
 	LogHandler                   *logging.CategoryFilterHandler
 	// TransferHaproxyConfChannel is used to send the HaproxyConfDiffs to the application
 	TransferHaproxyConfChannel chan diffs.HaproxyConfDiffs
+	// ApplyResultChannel carries the applier's outcome back to the controller. It
+	// is status feedback only: no diff computation reads it.
+	ApplyResultChannel <-chan diffs.HaproxyConfResult
 	// ControllerPodConfig contains information about this Pod.
 	ControllerPodConfig ControllerPodConfig
 	//  Namespace and name of the controller conf CRD:  HugConf

@@ -30,57 +30,64 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/events"
 )
 
-// retryReportingHandler counts the batches it receives and reports a configuration
-// to retry until it has had the chance to apply it a second time, the way a failed
-// apply leaves one behind.
-type retryReportingHandler struct {
-	mu        sync.Mutex
-	batches   int
-	batchSize []int
+// resultsSignalingHandler counts the batches it receives and exposes a channel
+// the test pings to stand in for the applier's result notification.
+type resultsSignalingHandler struct {
+	mu         sync.Mutex
+	batches    int
+	batchSize  []int
+	results    chan struct{}
+	started    chan struct{}
+	release    chan struct{}
+	blockFirst bool
 }
 
-func (h *retryReportingHandler) HandleEventBatch(_ context.Context, batch events.EventBatch) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func newResultsSignalingHandler() *resultsSignalingHandler {
+	return &resultsSignalingHandler{
+		results: make(chan struct{}, 1),
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}, 1),
+	}
+}
 
+func (h *resultsSignalingHandler) HandleEventBatch(_ context.Context, batch events.EventBatch) {
+	first := false
+	h.mu.Lock()
 	h.batches++
+	first = h.batches == 1
 	h.batchSize = append(h.batchSize, len(batch.Events))
+	block := h.blockFirst && first
+	h.mu.Unlock()
+
+	if block {
+		h.started <- struct{}{}
+		<-h.release
+	}
 }
 
-func (h *retryReportingHandler) HasConfigurationToRetry() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	// One retry, then the configuration went through.
-	return h.batches == 1
+func (h *resultsSignalingHandler) ResultsReady() <-chan struct{} {
+	return h.results
 }
 
-func (h *retryReportingHandler) batchCount() int {
+func (h *resultsSignalingHandler) batchCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-
 	return h.batches
 }
 
-func (h *retryReportingHandler) sizes() []int {
+func (h *resultsSignalingHandler) sizes() []int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-
 	return append([]int(nil), h.batchSize...)
 }
 
-// A configuration that was not applied has no event of its own: the sync period is
-// the only clock it has, so the loop must run a batch even when the batch carries
-// nothing.
-func TestEventLoopRunsABatchForAConfigurationWaitingForItsRetry(t *testing.T) {
+func newTestEventLoop(handler *resultsSignalingHandler) *EventLoop {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := &retryReportingHandler{}
-
 	eventCh := make(chan any, 1)
 	eventCh <- &events.UpsertEvent{Resource: &corev1.ConfigMap{}}
-
 	period := 5 * time.Millisecond
-	loop := NewEventLoop(
+
+	return NewEventLoop(
 		EventLoopConfig{SyncPeriod: period, StartupSyncPeriod: period},
 		eventCh,
 		logger,
@@ -89,6 +96,13 @@ func TestEventLoopRunsABatchForAConfigurationWaitingForItsRetry(t *testing.T) {
 			return schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ConfigMap"}
 		},
 	)
+}
+
+// A result is status feedback with no event of its own: the loop must run a
+// batch so the batch goroutine can drain it.
+func TestResultsReadyRunsABatchWhenIdle(t *testing.T) {
+	handler := newResultsSignalingHandler()
+	loop := newTestEventLoop(handler)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -101,19 +115,42 @@ func TestEventLoopRunsABatchForAConfigurationWaitingForItsRetry(t *testing.T) {
 		<-done
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && handler.batchCount() < 2 {
-		time.Sleep(time.Millisecond)
+	require.Eventually(t, func() bool { return handler.batchCount() >= 1 }, 2*time.Second, time.Millisecond)
+	handler.results <- struct{}{}
+
+	require.Eventually(t, func() bool { return handler.batchCount() >= 2 }, 2*time.Second, time.Millisecond)
+	require.Equal(t, []int{1, 0}, handler.sizes()[:2], "the result-triggered batch carries no event")
+}
+
+// While a batch is running, a result ping is carried to the end of that batch
+// rather than starting a concurrent one.
+func TestResultsReadyWaitsForTheRunningBatch(t *testing.T) {
+	handler := newResultsSignalingHandler()
+	handler.blockFirst = true
+	loop := newTestEventLoop(handler)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		require.NoError(t, loop.Start(ctx))
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case <-handler.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first batch never started")
 	}
 
-	require.GreaterOrEqual(t, handler.batchCount(), 2,
-		"the retry waited for an event that never comes")
-	require.Equal(t, []int{1, 0}, handler.sizes()[:2],
-		"the first batch carries the event, the retry carries none")
+	handler.results <- struct{}{}
+	time.Sleep(20 * time.Millisecond)
+	require.Equal(t, 1, handler.batchCount(), "a result started a batch while one was running")
 
-	// The retry is done: no further batch may run while no event arrives.
-	settled := handler.batchCount()
-	time.Sleep(20 * period)
-	require.Equal(t, settled, handler.batchCount(),
-		"a cycle that has nothing left to retry keeps the loop running")
+	handler.release <- struct{}{}
+	require.Eventually(t, func() bool { return handler.batchCount() >= 2 }, 2*time.Second, time.Millisecond)
+	require.Equal(t, []int{1, 0}, handler.sizes()[:2], "the carried result batch carries no event")
 }
