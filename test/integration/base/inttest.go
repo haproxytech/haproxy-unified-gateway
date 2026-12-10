@@ -90,6 +90,7 @@ type IntTest struct {
 	Client            ctrlruntimeclient.Client
 	RuntimeClient     runtime.Runtime
 	HaproxyClient     hapapi.HAProxyClient
+	appManager        haproxymgr.AppManager
 	TestEnv           *envtest.Environment
 	cancel            context.CancelFunc
 	mgrStopped        chan struct{}
@@ -292,6 +293,7 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 
 	haproxyAppManager.Run()
 	test.HaproxyClient = haproxyAppManager.HaproxyClient()
+	test.appManager = haproxyAppManager
 
 	err = gate.Add(test.Ctx, gateconfig, haproxyClient, mgr, mapsStorage)
 	g.Expect(err).ToNot(gomega.HaveOccurred())
@@ -303,6 +305,13 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 			return
 		}
 	}()
+}
+
+// WaitForApplyIdle blocks until the applier has drained its queue. A case that
+// reads a file the applier writes must call it instead of assuming the batch
+// that produced the change has already been applied.
+func (test *IntTest) WaitForApplyIdle(ctx context.Context) error {
+	return test.appManager.WaitForApplyIdle(ctx)
 }
 
 func (test *IntTest) StopTestEnv(t *testing.T) {

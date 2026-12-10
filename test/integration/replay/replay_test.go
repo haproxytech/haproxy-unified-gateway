@@ -63,6 +63,7 @@ func (s *ReplaySuite) Test_Replay_CorrectionAfterARefusedConfiguration() {
 	rejectedTransactionsBefore := s.rejectedTransactions()
 
 	s.CreateFixturesInNamespace(fixturePath, hugConfNamespace, []string{"defaults-refused.yaml"})
+	s.WaitForApplyIdle()
 	defer s.CleanupFixturesInNamespace(fixturePath, hugConfNamespace, []string{"defaults-corrected.yaml"})
 
 	// The refused cycle is rejected before the file is written: nothing of it may
@@ -91,6 +92,7 @@ func (s *ReplaySuite) Test_Replay_CorrectionAfterARefusedConfiguration() {
 
 	// Step 2: the correction, and nothing else.
 	s.CreateFixturesInNamespace(fixturePath, hugConfNamespace, []string{"defaults-corrected.yaml"})
+	s.WaitForApplyIdle()
 
 	s.expectLogFormatInConfigurationFile(correctedLogFormat,
 		"the correction never reached the configuration: the failed cycle kept it from being applied")

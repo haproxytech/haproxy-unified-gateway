@@ -38,6 +38,9 @@ type AppManager interface {
 	Stop()
 	Run()
 	HaproxyClient() api.HAProxyClient
+	// WaitForApplyIdle blocks until the queue is drained and no apply is in
+	// flight. Integration cases use it before reading files the applier writes.
+	WaitForApplyIdle(ctx context.Context) error
 }
 
 type AppManagerImpl struct {
@@ -134,6 +137,10 @@ func (h *AppManagerImpl) HaproxyClient() api.HAProxyClient {
 
 func (h *AppManagerImpl) Stop() {
 	h.process.Service("stop")
+}
+
+func (h *AppManagerImpl) WaitForApplyIdle(ctx context.Context) error {
+	return h.applyLoop.waitForIdle(ctx)
 }
 
 func (h *AppManagerImpl) Run() {
