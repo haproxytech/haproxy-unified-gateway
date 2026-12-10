@@ -72,6 +72,15 @@ func (b *BaseSuite) IntTest() IntTest {
 	return b.test
 }
 
+// WaitForApplyIdle blocks until the applier has drained its queue. Use it before
+// reading a file or a status the apply writes; traffic assertions keep using
+// Eventually.
+func (b *BaseSuite) WaitForApplyIdle() {
+	ctx, cancel := context.WithTimeout(b.T().Context(), 30*time.Second)
+	defer cancel()
+	b.Require().NoError(b.test.WaitForApplyIdle(ctx))
+}
+
 func (b *BaseSuite) SetupSuite(crdRelativePath string, levelsUp int, opts ...func(*IntTest)) {
 	var err error
 	b.test, err = NewIntTest(b.T(), crdRelativePath, levelsUp)

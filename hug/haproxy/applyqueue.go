@@ -330,6 +330,24 @@ func (l *applyLoop) idle() bool {
 	return l.inFlight == nil && l.pending == nil
 }
 
+// waitForIdle blocks until the queue is drained and no apply is in flight. It is
+// the test-facing replacement for "the batch returned, so it was applied".
+func (l *applyLoop) waitForIdle(ctx context.Context) error {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		if l.idle() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 func (l *applyLoop) run(ctx context.Context) {
 	for {
 		l.mu.Lock()
