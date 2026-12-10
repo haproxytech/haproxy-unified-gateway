@@ -287,3 +287,73 @@ func TestSyncMapsToRuntimeHonoursTheRuntimeFlag(t *testing.T) {
 	manager := &AppManagerImpl{params: params.Params{RuntimeUpdateHaproxy: false}}
 	require.NoError(t, manager.syncMapsToRuntime(snapshots))
 }
+
+// A failed runtime map push is an optimization failure, not an apply failure:
+// the file is committed, so the attempt reloads and reports success.
+type failingMapRuntime struct{}
+
+func (*failingMapRuntime) ShowMaps() (models.Maps, error) {
+	return models.Maps{{ID: "9", File: "/maps/path_exact.map"}}, nil
+}
+
+func (*failingMapRuntime) ExecuteRaw(string) (string, error) {
+	return "[1]: unknown command\n", nil
+}
+
+type mapPushTestClient struct{ api.HAProxyClient }
+
+func (*mapPushTestClient) APIStartTransaction() error       { return nil }
+func (*mapPushTestClient) APIFinalCommitTransaction() error { return nil }
+func (*mapPushTestClient) APIDisposeTransaction()           {}
+func (*mapPushTestClient) DefaultsSectionGet(string) (*models.Defaults, error) {
+	return &models.Defaults{}, nil
+}
+
+type failingReloadProcess struct{ noReloadProcess }
+
+func (*failingReloadProcess) Service(string) (string, error) {
+	return "", errors.New("reload refused")
+}
+
+func mapPushSet() (diffs.HaproxyConfDiffs, *maps.MapFileState) {
+	logger := slog.New(slog.DiscardHandler)
+	state := maps.NewMapFileState("/maps", "path_exact.map", logger)
+	one := int32(1)
+	state.Entries[maps.EntryKey{Hostname: "a.example", Path: "/"}] = &maps.EntryValue{
+		DesiredValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
+	}
+	return diffs.HaproxyConfDiffs{
+		Created: structured.NewStructuredConf(), Updated: structured.NewStructuredConf(),
+		Deleted: structured.NewStructuredConf(),
+		Maps:    map[string]*maps.MapFileState{state.Path.FullPath(): state},
+	}, state
+}
+
+func TestAFailedMapPushFallsBackToAReload(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	recorder := reload.NewRecorder(logger)
+	manager := &AppManagerImpl{
+		client: &mapPushTestClient{}, process: &noReloadProcess{}, logger: logger, reload: recorder,
+		params:                params.Params{RuntimeUpdateHaproxy: true},
+		mapRuntimeOverride:    &failingMapRuntime{},
+		pendingServerRemovals: map[string]map[string]struct{}{},
+	}
+	changes, _ := mapPushSet()
+
+	require.NoError(t, manager.applyCfgUpdates(changes),
+		"a runtime push failure must not fail an otherwise committed configuration")
+	require.True(t, recorder.NeedReload())
+}
+
+func TestAFailedMapPushAndFailedReloadFailsTheAttempt(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	manager := &AppManagerImpl{
+		client: &mapPushTestClient{}, process: &failingReloadProcess{}, logger: logger,
+		reload: reload.NewRecorder(logger), params: params.Params{RuntimeUpdateHaproxy: true},
+		mapRuntimeOverride: &failingMapRuntime{}, pendingServerRemovals: map[string]map[string]struct{}{},
+	}
+	changes, _ := mapPushSet()
+
+	require.Error(t, manager.applyCfgUpdates(changes),
+		"when the reload fails too, the attempt has nothing left to repair the process")
+}

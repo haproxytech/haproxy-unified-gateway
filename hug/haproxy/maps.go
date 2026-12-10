@@ -20,11 +20,26 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/metrics"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 )
+
+// mapRuntimeOps is the slice of the runtime client the map push needs. The real
+// client satisfies it; a test provides a small fake.
+type mapRuntimeOps interface {
+	ExecuteRaw(command string) (string, error)
+	ShowMaps() (models.Maps, error)
+}
+
+func (h *AppManagerImpl) mapRuntime() mapRuntimeOps {
+	if h.mapRuntimeOverride != nil {
+		return h.mapRuntimeOverride
+	}
+	return h.client.RuntimeClient()
+}
 
 // applyMapsOnDisk writes the changed map snapshots before the configuration is
 // committed: a committed configuration must never reference a file that is
@@ -54,7 +69,7 @@ func (h *AppManagerImpl) syncMapsToRuntime(snapshots map[string]*maps.MapFileSta
 		return nil
 	}
 
-	runtimeClient := h.client.RuntimeClient()
+	runtimeClient := h.mapRuntime()
 
 	var errs utils.Errors
 	for _, mapData := range snapshots {
@@ -162,7 +177,7 @@ func (h *AppManagerImpl) syncMapFile(exec rawExecutor, mapID string, mapData *ma
 }
 
 func (h *AppManagerImpl) getMapID(fullPath string) (string, error) {
-	runtimeClient := h.client.RuntimeClient()
+	runtimeClient := h.mapRuntime()
 	// find the id of a map entry
 	shownMaps, err := runtimeClient.ShowMaps()
 	if err != nil {
