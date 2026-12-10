@@ -55,7 +55,7 @@ func newTestHaproxyConfMgr(t *testing.T) *HaproxyConfMgrImpl {
 
 	built := NewHaproxyConfMgr(logger, controllerStore, structured.NewStructuredConf(), HaproxyConfMgrParams{
 		mapsStorage: storage.NewMapsStorage(logger, t.TempDir(), storage.StructureTypeMapsDefault),
-	}, nil, nil)
+	}, nil)
 	mgr, builtType := built.(*HaproxyConfMgrImpl)
 	require.True(t, builtType, "NewHaproxyConfMgr returns the implementation these tests drive")
 

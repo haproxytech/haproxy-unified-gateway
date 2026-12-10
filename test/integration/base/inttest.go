@@ -305,7 +305,7 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	test.HaproxyClient = haproxyAppManager.HaproxyClient()
 	test.appManager = haproxyAppManager
 
-	err = gate.Add(test.Ctx, gateconfig, haproxyClient, mgr, mapsStorage, certificateStorage)
+	err = gate.Add(test.Ctx, gateconfig, mgr, mapsStorage, certificateStorage)
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 
 	go func() {

@@ -19,7 +19,6 @@ import (
 	"sync"
 	"time"
 
-	hapi "github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/caps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/events"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy"
@@ -108,7 +107,6 @@ func NewEventHandlerImpl(
 	gateTreeConfig GateTreeConfig,
 	haproxyCfgManagerParams haproxy.HaproxyConfMgrParams,
 	initialStructuredConf structured.Structured,
-	haproxyClient hapi.HAProxyClient,
 ) EventHandler {
 	clusterStoreUpdater := store.NewClusterStoreUpdaterImpl(
 		clusterStore,
@@ -148,7 +146,7 @@ func NewEventHandlerImpl(
 	treeBuilder := NewGateTreeBuilder(&controllerStore, gateTreeConfig)
 
 	haproxyConfMgr := haproxy.NewHaproxyConfMgr(gateTreeConfig.BaseLogger, &controllerStore, initialStructuredConf,
-		haproxyCfgManagerParams, haproxyClient, gateTreeConfig.K8sClient)
+		haproxyCfgManagerParams, gateTreeConfig.K8sClient)
 
 	handler := &eventHandlerImpl{
 		treeBuilder:          treeBuilder,
