@@ -23,7 +23,6 @@ import (
 
 	"github.com/go-logr/logr"
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
-	hapi "github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
 	constant "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/constants"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/handler"
@@ -51,8 +50,6 @@ import (
 )
 
 type Controller struct {
-	// HAProxyClient is set if Configuration.UpdateHaproxyThroughRuntime is true
-	HaproxyClient hapi.HAProxyClient
 	Configuration config.Configuration
 }
 
@@ -87,7 +84,7 @@ func (c *Controller) Run(ctx context.Context, wg *sync.WaitGroup, mapsStorage st
 		return fmt.Errorf("cannot build runtime manager: %w", err)
 	}
 
-	if err := Add(ctx, c.Configuration, c.HaproxyClient, mgr, mapsStorage, certificateStorage); err != nil {
+	if err := Add(ctx, c.Configuration, mgr, mapsStorage, certificateStorage); err != nil {
 		return err
 	}
 
@@ -101,7 +98,6 @@ func (c *Controller) Run(ctx context.Context, wg *sync.WaitGroup, mapsStorage st
 func Add(
 	ctx context.Context,
 	cfg config.Configuration,
-	haproxyClient hapi.HAProxyClient,
 	mgr manager.Manager,
 	mapsStorage storage.MapsStorage,
 	certificateStorage storage.CertificateStorage,
@@ -156,7 +152,6 @@ func Add(
 		gateTreeConfig,
 		haproxyCfgMgrParams,
 		cfg.InitialStructuredHaproxyConf,
-		haproxyClient,
 	)
 
 	loopCfg := handler.EventLoopConfig{
