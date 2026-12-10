@@ -97,7 +97,7 @@ func (b *HaproxyConfMgrImpl) upsertFrontends(vListenerName string, vListener *tr
 		// The configuration was composed and the transaction refused it: this is a
 		// failed application, not an invalid Frontend CR, so the policy keeps its
 		// selection and reports the failure on Programmed only.
-		b.controllerStore.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{vListenerName}, err)
+		b.controllerStore.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{vListenerName}, nil, err)
 		return err
 	}
 
@@ -125,7 +125,7 @@ func (b *HaproxyConfMgrImpl) upsertFrontends(vListenerName string, vListener *tr
 	_, creationPending := b.configuration.diffs.Created.Frontends[newFe.Name]
 	_, updatePending := b.configuration.diffs.Updated.Frontends[newFe.Name]
 	if !creationPending && !updatePending {
-		b.controllerStore.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{vListenerName}, nil)
+		b.controllerStore.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{vListenerName}, nil, nil)
 	}
 
 	// Drop what a listener this frontend used to serve wrote and it no longer serves,

@@ -184,7 +184,8 @@ func TestFrontendPolicyProgrammingFeedbackAndCRSnapshots(t *testing.T) {
 	policy := builder.GateTree.FrontendPolicies[*builder.FrontendPolicyKey]
 	conditions := &policy.Status.Rules[0].Ancestors[0].Conditions
 	require.Equal(t, metav1.ConditionUnknown, apimeta.FindStatusCondition(*conditions, "Programmed").Status)
-	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, errors.New("commit rejected"))
+	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"},
+		map[types.NamespacedName]int64{*builder.FrontendPolicyKey: policy.Generation}, errors.New("commit rejected"))
 	require.Equal(t, "ApplicationFailed", apimeta.FindStatusCondition(*conditions, "Programmed").Reason)
 	previousListener := builder.GateTree.VirtualListeners["http_8080"].DeepCopy()
 	builder.GateTree.PreviousVirtualListeners = map[string]*VirtualListener{"http_8080": previousListener}
@@ -193,12 +194,35 @@ func TestFrontendPolicyProgrammingFeedbackAndCRSnapshots(t *testing.T) {
 	conditions = &builder.GateTree.FrontendPolicies[*builder.FrontendPolicyKey].Status.Rules[0].Ancestors[0].Conditions
 	require.Equal(t, "ApplicationFailed", apimeta.FindStatusCondition(*conditions, "Programmed").Reason,
 		"a suspended replay must retain the last application error, not replace it with a generic pending status")
-	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, nil)
+	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, nil, nil)
 	require.Equal(t, metav1.ConditionTrue, apimeta.FindStatusCondition(*conditions, "Programmed").Status)
 	stored := builder.ClusterStore.FrontendCRs[types.NamespacedName{Namespace: "platform", Name: "config"}]
 	stored.Spec.DefaultBackend = "changed"
 	require.Empty(t, builder.GateTree.VirtualListeners["http_8080"].FrontendPolicyAttachment.FrontendCR.Spec.DefaultBackend,
 		"selection must snapshot, not alias, the store's model")
+}
+
+// A result describes the policy generation it submitted. A policy whose spec moved
+// since must not be stamped from the late result.
+func TestStaleFrontendPolicyResultDoesNotStampANewerSpec(t *testing.T) {
+	builder := newFrontendPolicyTestBuilder()
+	addFrontendPolicyTestGateway(builder, "gateway", 8080)
+	installFrontendPolicyForTest(builder,
+		frontendPolicyTestRule("rule", "config", frontendPolicyTestTarget("Gateway", "gateway", nil)))
+	builder.resolveFrontendPolicyForVirtualListeners()
+
+	policy := builder.GateTree.FrontendPolicies[*builder.FrontendPolicyKey]
+	policy.Generation = 5
+	conditions := &policy.Status.Rules[0].Ancestors[0].Conditions
+
+	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"},
+		map[types.NamespacedName]int64{*builder.FrontendPolicyKey: 4}, errors.New("stale"))
+	require.Equal(t, metav1.ConditionUnknown, apimeta.FindStatusCondition(*conditions, "Programmed").Status,
+		"a result from generation 4 stamped the generation-5 spec")
+
+	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"},
+		map[types.NamespacedName]int64{*builder.FrontendPolicyKey: 5}, errors.New("current"))
+	require.Equal(t, "ApplicationFailed", apimeta.FindStatusCondition(*conditions, "Programmed").Reason)
 }
 
 func TestFrontendPolicyIncompatibleRuleDoesNotReserveTheFrontend(t *testing.T) {
@@ -498,7 +522,7 @@ func TestFrontendPolicyApplicationOutcomeSurvivesTheSnapshotCopy(t *testing.T) {
 	addFrontendPolicyTestGateway(builder, "gateway", 8080)
 	installFrontendPolicyForTest(builder, frontendPolicyTestRule("rule", "config", frontendPolicyTestTarget("Gateway", "gateway", nil)))
 	builder.resolveFrontendPolicyForVirtualListeners()
-	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, errors.New("commit rejected"))
+	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, nil, errors.New("commit rejected"))
 
 	copied := builder.GateTree.VirtualListeners["http_8080"].DeepCopy()
 
@@ -592,7 +616,7 @@ func TestFrontendPolicyDoesNotReuseAnOutcomeAfterItsConfigurationChanges(t *test
 	addFrontendPolicyTestGateway(builder, "gateway", 8080)
 	policy := installFrontendPolicyForTest(builder, frontendPolicyTestRule("rule", "config", frontendPolicyTestTarget("Gateway", "gateway", nil)))
 	builder.resolveFrontendPolicyForVirtualListeners()
-	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, nil)
+	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, nil, nil)
 	policy.Status = builder.GateTree.FrontendPolicies[*builder.FrontendPolicyKey].Status
 
 	builder.GateTree.PreviousVirtualListeners = builder.GateTree.VirtualListeners
@@ -638,7 +662,7 @@ func TestFrontendPolicyClearsAPolicyDeselectedWhileTheControllerWasDown(t *testi
 	addFrontendPolicyTestGateway(builder, "gateway", 8080)
 	policy := installFrontendPolicyForTest(builder, frontendPolicyTestRule("rule", "config", frontendPolicyTestTarget("Gateway", "gateway", nil)))
 	builder.resolveFrontendPolicyForVirtualListeners()
-	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, nil)
+	builder.GateTree.PrepareFrontendPolicyProgrammedConditionsAfterApply([]string{"http_8080"}, nil, nil)
 	policy.Status = builder.GateTree.FrontendPolicies[*builder.FrontendPolicyKey].Status
 	policyKey := types.NamespacedName{Namespace: policy.Namespace, Name: policy.Name}
 
