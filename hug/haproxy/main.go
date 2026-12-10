@@ -48,6 +48,7 @@ type AppManagerImpl struct {
 	wg           *sync.WaitGroup
 	logger       *slog.Logger
 	haproxyCfgCh chan diffs.HaproxyConfDiffs
+	reload       reload.Recorder
 	// frontendsPendingMapsRemoval holds the frontends whose maps directory is
 	// waiting to be removed. A frontend is queued when a committed configuration no
 	// longer declares it, and stays queued while the removal fails: the diffs that
@@ -66,6 +67,7 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup,
 	param params.Params,
 	logger *slog.Logger,
 	mapsStorage storage.MapsStorage,
+	recorder reload.Recorder,
 ) (AppManager, error) {
 	mylogger := logger.With(logging.LogAttrCategory(logging.LogCategoryApp))
 
@@ -80,6 +82,7 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup,
 		params:                      param,
 		haproxyCfgCh:                cfgCh,
 		mapsStorage:                 mapsStorage,
+		reload:                      recorder,
 		frontendsPendingMapsRemoval: map[string]struct{}{},
 	}, nil
 }
@@ -190,7 +193,7 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	// ReloadNeed carries the controller's intent: a reload that was committed but
 	// not applied is retried on the next cycle with an empty diff set, so the
 	// flag must be honoured here as well as the reload manager's own.
-	if reload.Instance().NeedReload() || haproxyCfgDiffs.ReloadNeed {
+	if h.reload.NeedReload() || haproxyCfgDiffs.ReloadNeed {
 		h.logger.LogAttrs(context.Background(), slog.LevelInfo,
 			"Haproxy reload")
 		msg := ""
@@ -200,7 +203,7 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 				slog.String("reason", msg),
 				logging.LogAttrError(err),
 			)
-			reload.Instance().SetReloadFailure()
+			h.reload.SetReloadFailure()
 			return err
 		}
 		metrics.HaproxyReloadTotal.Inc()
@@ -538,7 +541,7 @@ func (h *AppManagerImpl) confUpdateProcessed(haproxyCfgDiffs diffs.HaproxyConfDi
 	if haproxyCfgDiffs.ResultCh != nil {
 		confResult := diffs.HaproxyConfResult{
 			Err:                        err,
-			ReloadFailed:               reload.Instance().ReloadFailed(),
+			ReloadFailed:               h.reload.ReloadFailed(),
 			ObservedGenerationsByOwner: haproxyCfgDiffs.ObservedGenerationsByOwner(),
 		}
 		h.logger.LogAttrs(context.Background(), slog.LevelInfo, "[sending] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", confResult))

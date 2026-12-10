@@ -62,12 +62,13 @@ frontend policy from haproxytech
 	transaction, err := configurationClient.StartTransaction(version)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = configurationClient.DeleteTransaction(transaction.ID) })
+	recorder := reload.NewRecorder(slog.New(slog.DiscardHandler))
 	client := &clientNative{
 		nativeAPI:         frontendConfigurationClient{configuration: configurationClient},
-		activeTransaction: transaction.ID, logger: slog.New(slog.DiscardHandler),
+		activeTransaction: transaction.ID, logger: slog.New(slog.DiscardHandler), reload: recorder,
 	}
-	reload.Instance().Reset()
-	t.Cleanup(reload.Instance().Reset)
+	recorder.Reset()
+	t.Cleanup(recorder.Reset)
 
 	updated := models.Frontend{
 		Name: "policy", Mode: "http", From: "haproxytech", Maxconn: new(int64(1234)),
@@ -87,7 +88,7 @@ frontend policy from haproxytech
 	require.Equal(t, "current_path", actual.ACLList[0].ACLName)
 	require.Contains(t, actual.Binds, "current")
 	require.NotContains(t, actual.Binds, "previous")
-	require.True(t, reload.Instance().NeedReload())
+	require.True(t, recorder.NeedReload())
 
 	// A second replacement removes all lists and binds. This is what deselection
 	// needs: no rules from the previously selected CR may leak into the next model.

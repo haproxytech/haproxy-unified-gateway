@@ -29,6 +29,7 @@ import (
 	runtimeoptions "github.com/haproxytech/client-native/v6/runtime/options"
 	defaultcrs "github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/default_cr"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/mandatory"
+	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 )
 
@@ -90,6 +91,7 @@ type Server interface {
 type clientNative struct {
 	nativeAPI                           clientnative.HAProxyClient
 	logger                              *slog.Logger
+	reload                              reload.Recorder
 	activeTransaction                   string
 	configurationHashAtTransactionStart string
 	defaultGlobal                       models.Global
@@ -97,7 +99,7 @@ type clientNative struct {
 	defaultDefaults                     models.Defaults
 }
 
-func New(logger *slog.Logger, transactionDir, configFile, programPath, runtimeSocket, pidFile string) (client HAProxyClient, err error) { //nolint:ireturn
+func New(logger *slog.Logger, recorder reload.Recorder, transactionDir, configFile, programPath, runtimeSocket, pidFile string) (client HAProxyClient, err error) { //nolint:ireturn
 	var runtimeClient runtime.Runtime
 	if runtimeSocket != "" {
 		runtimeClient, err = runtime.New(context.Background(), runtimeoptions.Socket(runtimeSocket), runtimeoptions.DoNotCheckRuntimeOnInit)
@@ -147,6 +149,7 @@ func New(logger *slog.Logger, transactionDir, configFile, programPath, runtimeSo
 	cn := clientNative{
 		nativeAPI:       cnHAProxyClient,
 		logger:          logger,
+		reload:          recorder,
 		defaultGlobal:   defaultGlobal,
 		mandatoryGlobal: mandatoryGlobal,
 		defaultDefaults: defaultDefaults,

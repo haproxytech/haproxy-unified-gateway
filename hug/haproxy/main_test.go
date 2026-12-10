@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/stretchr/testify/assert"
 )
@@ -78,6 +79,7 @@ func newTestAppManager(t *testing.T, storage *fakeMapsStorage) *AppManagerImpl {
 	return &AppManagerImpl{
 		logger:                      logger,
 		mapsStorage:                 storage,
+		reload:                      reload.NewRecorder(logger),
 		frontendsPendingMapsRemoval: map[string]struct{}{},
 	}
 }

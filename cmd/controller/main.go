@@ -28,6 +28,7 @@ import (
 	haproxyparams "github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/process"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/jobs"
+	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/version"
 	controller "github.com/haproxytech/haproxy-unified-gateway/k8s/gate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
@@ -80,7 +81,8 @@ func main() {
 
 	// Haproxy clients (runtime and configuration)
 	gateconfig := cntlr.Configuration
-	haproxyClient, err := api.New(gateconfig.Logger.With(logging.LogAttrCategory(logging.LogCategoryHaproxyCfgMgr)), gateconfig.HaproxyParams.CfgDir,
+	applierReload := reload.NewRecorder(gateconfig.Logger)
+	haproxyClient, err := api.New(gateconfig.Logger.With(logging.LogAttrCategory(logging.LogCategoryHaproxyCfgMgr)), applierReload, gateconfig.HaproxyParams.CfgDir,
 		gateconfig.HaproxyParams.MainCfgFile, gateconfig.HaproxyParams.HaproxyBinary, gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile)
 	if err != nil {
 		err = fmt.Errorf("failed to initialize haproxy API client: %w", err)
@@ -103,7 +105,8 @@ func main() {
 		haproxyClient, p,
 		params,
 		gateconfig.Logger,
-		mapsStorage)
+		mapsStorage,
+		applierReload)
 	if err != nil {
 		panic(err)
 	}
