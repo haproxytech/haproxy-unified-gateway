@@ -69,37 +69,41 @@ type AppManagerImpl struct {
 
 var _ AppManager = &AppManagerImpl{}
 
-func NewAppManager(ctx context.Context, wg *sync.WaitGroup,
-	cfgCh chan diffs.HaproxyConfDiffs,
-	resultsCh chan diffs.HaproxyConfResult,
-	initial structured.Structured,
-	haproxyClient api.HAProxyClient,
-	p process.Process,
-	param params.Params,
-	logger *slog.Logger,
-	mapsStorage storage.MapsStorage,
-	certStorage storage.CertificateStorage,
-) (AppManager, error) {
-	mylogger := logger.With(logging.LogAttrCategory(logging.LogCategoryApp))
+// AppManagerConfig is what the applier needs from its embedding process. The
+// channels are the contract with Gate; the rest is local delivery state.
+type AppManagerConfig struct {
+	Initial            structured.Structured
+	HaproxyClient      api.HAProxyClient
+	Process            process.Process
+	MapsStorage        storage.MapsStorage
+	CertificateStorage storage.CertificateStorage
+	HaproxyCfgCh       chan diffs.HaproxyConfDiffs
+	ResultsCh          chan diffs.HaproxyConfResult
+	Logger             *slog.Logger
+	Params             params.Params
+}
 
-	reload.Instance().SetLogger(logger)
+func NewAppManager(ctx context.Context, wg *sync.WaitGroup, cfg AppManagerConfig) (AppManager, error) {
+	mylogger := cfg.Logger.With(logging.LogAttrCategory(logging.LogCategoryApp))
+
+	reload.Instance().SetLogger(cfg.Logger)
 
 	manager := &AppManagerImpl{
-		client:                      haproxyClient,
-		process:                     p,
+		client:                      cfg.HaproxyClient,
+		process:                     cfg.Process,
 		ctx:                         ctx,
 		wg:                          wg,
 		logger:                      mylogger,
-		params:                      param,
-		haproxyCfgCh:                cfgCh,
-		resultsCh:                   resultsCh,
-		mapsStorage:                 mapsStorage,
-		certStorage:                 certStorage,
-		reload:                      haproxyClient.Recorder(),
+		params:                      cfg.Params,
+		haproxyCfgCh:                cfg.HaproxyCfgCh,
+		resultsCh:                   cfg.ResultsCh,
+		mapsStorage:                 cfg.MapsStorage,
+		certStorage:                 cfg.CertificateStorage,
+		reload:                      cfg.HaproxyClient.Recorder(),
 		frontendsPendingMapsRemoval: map[string]struct{}{},
 	}
 	manager.applyLoop = newApplyLoop(
-		newAppliedSections(initial),
+		newAppliedSections(cfg.Initial),
 		func(_ context.Context, set diffs.HaproxyConfDiffs) error {
 			// Each attempt owns its reload reasons: a reason recorded by a failed
 			// attempt must not make the next one reload.
@@ -248,43 +252,7 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 		return err
 	}
 
-	// The configuration is committed: the frontends it no longer declares can
-	// lose their maps directory now, and only now. Doing it during the delete
-	// stage would drop the maps of a frontend that is still in the applied
-	// configuration when the commit is rejected.
-	//
-	// A frontend this same commit declares again -- a listener re-created under a
-	// name a previous commit had deleted -- keeps its directory: the pending
-	// removal belongs to the deletion it survived, and the files written for it in
-	// this cycle are the ones HAProxy reads after the reload.
-	h.cancelPendingMapsRemovalOfDeclaredFrontends(haproxyCfgDiffs)
-	maps.Copy(h.frontendsPendingMapsRemoval, deletedFrontends)
-	h.removePendingMapsDirectoriesFromFrontends()
-
-	// The commit no longer declares these files: remove them now. A failure only
-	// leaves an unreferenced file behind, which the startup sweep collects.
-	if err = h.deleteCertificatesOnDisk(haproxyCfgDiffs); err != nil {
-		h.logger.LogAttrs(
-			context.Background(), slog.LevelWarn, "certificate file removal incomplete",
-			logging.LogAttrError(err),
-		)
-	}
-	if err = h.applyCertificatesToRuntime(haproxyCfgDiffs); err != nil {
-		h.logger.LogAttrs(
-			context.Background(), slog.LevelWarn, "certificate runtime update incomplete",
-			logging.LogAttrError(err),
-		)
-	}
-
-	// Push the map entries now that the configuration is committed. The file on
-	// disk is the source of truth: a failed push only forces the reload below.
-	if err = h.syncMapsToRuntime(haproxyCfgDiffs.Maps); err != nil {
-		h.reload.SetReload("runtime map update failed")
-		h.logger.LogAttrs(
-			context.Background(), slog.LevelWarn, "runtime map update failed, reloading",
-			logging.LogAttrError(err),
-		)
-	}
+	h.applyPostCommitSideEffects(haproxyCfgDiffs, deletedFrontends)
 
 	// -----------------
 	// Reload ?
@@ -298,6 +266,42 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	}
 
 	return nil
+}
+
+// applyPostCommitSideEffects runs the work that may only happen once the
+// configuration is committed. The frontends the commit no longer declares lose
+// their maps directory now, and only now: doing it during the delete stage would
+// drop the maps of a frontend still in the applied configuration when the commit
+// is rejected. A frontend the commit declares again keeps its directory.
+func (h *AppManagerImpl) applyPostCommitSideEffects(d diffs.HaproxyConfDiffs, deletedFrontends map[string]struct{}) {
+	h.cancelPendingMapsRemovalOfDeclaredFrontends(d)
+	maps.Copy(h.frontendsPendingMapsRemoval, deletedFrontends)
+	h.removePendingMapsDirectoriesFromFrontends()
+
+	// The commit no longer declares these files: remove them now. A failure only
+	// leaves an unreferenced file behind, which the startup sweep collects.
+	if err := h.deleteCertificatesOnDisk(d); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelWarn, "certificate file removal incomplete",
+			logging.LogAttrError(err),
+		)
+	}
+	if err := h.applyCertificatesToRuntime(d); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelWarn, "certificate runtime update incomplete",
+			logging.LogAttrError(err),
+		)
+	}
+
+	// Push the map entries now that the configuration is committed. The file on
+	// disk is the source of truth: a failed push only forces the reload.
+	if err := h.syncMapsToRuntime(d.Maps); err != nil {
+		h.reload.SetReload("runtime map update failed")
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelWarn, "runtime map update failed, reloading",
+			logging.LogAttrError(err),
+		)
+	}
 }
 
 // reloadIfNeeded reloads the running process. A refused reload is recorded so
