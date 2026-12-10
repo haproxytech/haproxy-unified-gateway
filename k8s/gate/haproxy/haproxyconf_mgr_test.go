@@ -22,7 +22,6 @@ import (
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/stretchr/testify/require"
 
-	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
@@ -64,10 +63,6 @@ func newTestHaproxyConfMgr(t *testing.T) *HaproxyConfMgrImpl {
 	// The diff set is allocated by the first cycle in production; these tests write
 	// to it before running one.
 	mgr.configuration.resetDiffs()
-
-	reload.Instance().SetLogger(logger)
-	reload.Instance().Reset()
-	t.Cleanup(reload.Instance().Reset)
 
 	return mgr
 }

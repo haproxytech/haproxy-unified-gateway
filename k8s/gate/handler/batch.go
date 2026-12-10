@@ -261,6 +261,8 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 			select {
 			case h.config.TransferHaproxyConfChannel <- haproxyConfDiffs:
 			case <-ctx.Done():
+				h.logger.LogAttrs(context.Background(), slog.LevelInfo,
+					"shutting down, discarding the computed diff set")
 				return
 			}
 			metrics.ConfigTransferDuration.Observe(time.Since(transferStart).Seconds())
