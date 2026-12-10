@@ -28,6 +28,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestWaitForApplyIdleReturnsWhenTheQueueDrains(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	loop := newApplyLoop(appliedSections{}, func(context.Context, diffs.HaproxyConfDiffs) error {
+		close(started)
+		<-release
+		return nil
+	}, func(diffs.HaproxyConfDiffs, error) {}, time.Now)
+
+	go loop.run(ctx)
+	loop.enqueue(frontendDiff("created", "a", "1"))
+	<-started
+
+	idle := make(chan error, 1)
+	go func() { idle <- loop.waitForIdle(ctx) }()
+	select {
+	case <-idle:
+		t.Fatal("the loop reported idle while an apply was running")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case err := <-idle:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("the loop never reported idle after the apply completed")
+	}
+}
+
 func TestApplyLoopSuspendsAndResumesOnNewInput(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
