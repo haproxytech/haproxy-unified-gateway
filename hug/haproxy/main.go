@@ -40,10 +40,17 @@ type AppManager interface {
 	Stop()
 	Run()
 	HaproxyClient() api.HAProxyClient
-	// WaitForApplyIdle blocks until the queue is drained and no apply is in
-	// flight. Integration cases use it before reading files the applier writes.
+}
+
+// ApplyIdleWaiter is implemented by AppManager for embedders and in-process
+// integration cases: it blocks until the queue is drained and no apply is in
+// flight, so a test can read the files the applier writes. The controller never
+// calls it.
+type ApplyIdleWaiter interface {
 	WaitForApplyIdle(ctx context.Context) error
 }
+
+var _ ApplyIdleWaiter = &AppManagerImpl{}
 
 type AppManagerImpl struct {
 	client      api.HAProxyClient
