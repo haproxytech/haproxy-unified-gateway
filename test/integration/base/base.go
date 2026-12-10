@@ -91,9 +91,11 @@ func (b *BaseSuite) SetupSuite(crdRelativePath string, levelsUp int) {
 }
 
 func (b *BaseSuite) TearDownSuite() {
+	// Always stop HAProxy, even when stopping the environment fails: a leaked
+	// master keeps the suite's ports bound for the next run.
+	defer b.test.StopHaproxy(b.T())
 	b.stopMetricsSampler()
 	b.test.StopTestEnv(b.T())
-	b.test.StopHaproxy(b.T())
 }
 
 // metricsInterval returns the sampling interval from the METRICS_SAMPLE_INTERVAL

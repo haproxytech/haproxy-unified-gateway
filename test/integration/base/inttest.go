@@ -22,6 +22,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -171,6 +172,11 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	// Controller HUGConfig
 	hugConfig := hugConfig(test, t)
 	test.PIDFilePath = hugConfig.HaproxyDirs.PIDFile
+
+	// A run that died before its teardown leaves master processes holding this
+	// suite's ports. They serve a stale configuration beside the current worker,
+	// so the kernel splits the suite's traffic between two configurations.
+	killStaleHaproxyByMasterSocket(t, hugConfig.HaproxyDirs.MasterSocket)
 
 	// Cleanup configDir
 	err = os.RemoveAll(hugConfig.HaproxyDirs.CfgDir)
@@ -358,6 +364,68 @@ func (test *IntTest) StopTestEnv(t *testing.T) {
 	if err := test.TestEnv.Stop(); err != nil {
 		t.Fatalf("failed to stop testEnv: %s", err)
 	}
+}
+
+// processUsesMasterSocket reports whether a process command line names this
+// suite's master socket. HAProxy passes the socket as a single argument with a
+// ",level,admin" suffix, and workers inherit the master's command line.
+func processUsesMasterSocket(cmdline []string, masterSocket string) bool {
+	if masterSocket == "" || len(cmdline) == 0 || filepath.Base(cmdline[0]) != "haproxy" {
+		return false
+	}
+	for _, arg := range cmdline {
+		if strings.Contains(arg, masterSocket) {
+			return true
+		}
+	}
+	return false
+}
+
+// killStaleHaproxyByMasterSocket kills the HAProxy processes a previous run of
+// this suite left behind. They keep the suite's ports bound with SO_REUSEPORT,
+// so requests are split between them and the current worker, and the ones that
+// land on a stale process are answered from its own configuration and maps.
+// Sibling suites are untouched: each has its own master socket path.
+func killStaleHaproxyByMasterSocket(t *testing.T, masterSocket string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pids := haproxyPIDsUsingMasterSocket(masterSocket)
+		if len(pids) == 0 {
+			return
+		}
+		for _, pid := range pids {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Signal(syscall.SIGKILL)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stale HAProxy processes still hold %s: %v", masterSocket, pids)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func haproxyPIDsUsingMasterSocket(masterSocket string) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		if processUsesMasterSocket(strings.Split(string(raw), "\x00"), masterSocket) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 func (test *IntTest) StopHaproxy(t *testing.T) {
