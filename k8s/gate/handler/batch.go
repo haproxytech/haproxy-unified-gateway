@@ -217,21 +217,50 @@ func (h *eventHandlerImpl) collectApplyResults(ctx context.Context) {
 	}
 }
 
-// drainApplyResults applies every result already queued. It never waits: a
-// result that arrives later is picked up by the next batch.
+// drainApplyResults applies every result already queued, in arrival order, and
+// dispatches one status batch for the whole drain. It never waits: a result that
+// arrives later is picked up by the next batch.
+//
+// Applying each result to the tree in order keeps the latest outcome per owner
+// and preserves owners only an older result named. Dispatching once matters to
+// the API server: every dispatch makes the status worker read each target before
+// it can decide nothing changed.
 func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
-	for {
-		h.resultsMu.Lock()
-		if len(h.pendingResults) == 0 {
-			h.resultsMu.Unlock()
-			return
-		}
-		result := h.pendingResults[0]
-		h.pendingResults = h.pendingResults[1:]
-		h.resultsMu.Unlock()
-
-		h.applyResult(ctx, result)
+	h.resultsMu.Lock()
+	results := h.pendingResults
+	h.pendingResults = nil
+	h.resultsMu.Unlock()
+	if len(results) == 0 {
+		return
 	}
+
+	observedOwners := make(diffs.ObservedGenerationsByOwner)
+	policyTouched := false
+	for _, result := range results {
+		h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", result))
+		gatetree := h.treeBuilder.GetTree()
+		gatetree.UpdateListenerProgrammedConditions(h.logger, result.ObservedGenerationsByOwner, result.Err)
+		gatetree.PrepareFrontendPolicyProgrammedConditionsAfterApply(
+			result.VirtualListenerNamesWithFrontendPolicy, result.FrontendPolicyGenerations, result.Err)
+		for owner, generation := range result.ObservedGenerationsByOwner {
+			if previous, recorded := observedOwners[owner]; !recorded || generation > previous {
+				observedOwners[owner] = generation
+			}
+		}
+		if len(result.VirtualListenerNamesWithFrontendPolicy) > 0 {
+			policyTouched = true
+		}
+	}
+
+	gatetree := h.treeBuilder.GetTree()
+	if policyTouched {
+		h.statusUpdater.UpdateStatus(ctx, h.statusUpdater.PrepareFrontendPolicyStatusUpdate(gatetree.FrontendPolicies))
+	}
+	gateways, listenerSets := gatetree.RLockFeedbackView()
+	updates := h.statusUpdater.PrepareFeedbackStatusUpdate(ctx,
+		diffs.HaproxyConfResult{ObservedGenerationsByOwner: observedOwners}, gateways, listenerSets)
+	gatetree.RUnlockFeedbackView()
+	h.statusUpdater.UpdateStatus(ctx, updates)
 }
 
 func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.EventBatch) {
@@ -376,22 +405,6 @@ func (h *eventHandlerImpl) updateClusterStore(event any) {
 		metrics.EventsProcessed.WithLabelValues("delete").Inc()
 		h.clusterStoreUpdater.Delete(obj.Type, obj.NamespacedName)
 	}
-}
-
-// applyResult stamps the listener Programmed conditions and the resource
-// statuses from one apply result. Results are advisory: nothing here feeds back
-// into the diff computation, so a late result can neither replay nor drop a set.
-func (h *eventHandlerImpl) applyResult(ctx context.Context, result diffs.HaproxyConfResult) {
-	h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", result))
-	gatetree := h.treeBuilder.GetTree()
-	gatetree.UpdateListenerProgrammedConditions(h.logger, result.ObservedGenerationsByOwner, result.Err)
-	gatetree.PrepareFrontendPolicyProgrammedConditionsAfterApply(
-		result.VirtualListenerNamesWithFrontendPolicy, result.FrontendPolicyGenerations, result.Err)
-	h.statusUpdater.UpdateStatus(ctx, h.statusUpdater.PrepareFrontendPolicyStatusUpdate(gatetree.FrontendPolicies))
-	gateways, listenerSets := gatetree.RLockFeedbackView()
-	updates := h.statusUpdater.PrepareFeedbackStatusUpdate(ctx, result, gateways, listenerSets)
-	gatetree.RUnlockFeedbackView()
-	h.statusUpdater.UpdateStatus(ctx, updates)
 }
 
 func (*eventHandlerImpl) recordDiffMetrics(d diffs.HaproxyConfDiffs) {
