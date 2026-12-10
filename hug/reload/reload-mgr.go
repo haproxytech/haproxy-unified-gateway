@@ -32,6 +32,23 @@ type dynamicUpdateServerState struct {
 	failed    bool
 }
 
+// Recorder is the reload state one consumer owns. The Gate cycle and the
+// applier each hold their own: a reason set by one must never be read or reset
+// by the other.
+type Recorder interface {
+	SetReload(reason string, args ...any)
+	NeedReload() bool
+	Reset()
+	SetReloadFailure()
+	ReloadFailed() bool
+	AttemptDynamicServerStateUpdate(reason string, args ...any)
+	SetDynamicServerStateUpdateFailure(reason string, args ...any)
+	DynamicUpdateServerStateAttempted() bool
+	DynamicUpdateServerStateFailed() bool
+}
+
+var _ Recorder = (*reloadMgr)(nil)
+
 // The singleton type
 type reloadMgr struct {
 	logger *slog.Logger
@@ -42,6 +59,15 @@ type reloadMgr struct {
 	// the cycle's state.
 	reloadFailed             bool
 	dynamicUpdateServerState dynamicUpdateServerState
+}
+
+// NewRecorder returns an independent recorder. Unlike Instance, it shares no
+// state with any other caller, so a concurrent consumer cannot reset or consume
+// the reasons another one recorded.
+func NewRecorder(logger *slog.Logger) Recorder {
+	return &reloadMgr{
+		logger: logger.With(logging.LogAttrCategory(logging.LogCategoryReloadMgr)),
+	}
 }
 
 // Instance returns the singleton instance.

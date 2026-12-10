@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 
 	"github.com/haproxytech/client-native/v6/models"
-	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/constants"
 	"github.com/imdario/mergo"
 )
@@ -59,7 +58,7 @@ func (c *clientNative) DefaultsSectionEdit(defaults *models.Defaults, mergeStrat
 		return err
 	}
 
-	reload.Instance().SetReload("Defaults edited")
+	c.reload.SetReload("Defaults edited")
 
 	_, existing, err := configuration.GetStructuredDefaultsSection(constants.DefaultsSectionName, c.activeTransaction)
 	if err != nil || existing == nil {

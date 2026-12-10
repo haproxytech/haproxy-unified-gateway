@@ -27,6 +27,7 @@ import (
 
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/process"
+	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
@@ -100,6 +101,7 @@ func newMapsRemovalTestAppManager(t *testing.T) (*AppManagerImpl, *frontendRecor
 		client:                      client,
 		process:                     &noReloadProcess{},
 		mapsStorage:                 mapsStorage,
+		reload:                      reload.NewRecorder(logger),
 		frontendsPendingMapsRemoval: map[string]struct{}{},
 	}
 

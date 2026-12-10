@@ -19,7 +19,6 @@ import (
 	"github.com/imdario/mergo"
 
 	"github.com/haproxytech/client-native/v6/models"
-	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 )
 
 // GlobalGet returns the current global configuration from HAProxy.
@@ -72,7 +71,7 @@ func (c *clientNative) GlobalEdit(global *models.Global, mergeStrategy string) e
 	if err != nil {
 		return err
 	}
-	reload.Instance().SetReload("Global edited")
+	c.reload.SetReload("Global edited")
 	return config.PushStructuredGlobalConfiguration(&merged, c.activeTransaction, 0)
 }
 
