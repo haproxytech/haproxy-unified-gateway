@@ -19,13 +19,13 @@ import (
 	"log/slog"
 	"maps"
 	"sync"
+	"sync/atomic"
+	"time"
 
-	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/process"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
-	gatehaproxy "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
@@ -45,35 +45,38 @@ type AppManagerImpl struct {
 	process      process.Process
 	ctx          context.Context
 	mapsStorage  storage.MapsStorage
+	reload       reload.Recorder
 	wg           *sync.WaitGroup
 	logger       *slog.Logger
 	haproxyCfgCh chan diffs.HaproxyConfDiffs
-	reload       reload.Recorder
+	resultsCh    chan diffs.HaproxyConfResult
+	applyLoop    *applyLoop
 	// frontendsPendingMapsRemoval holds the frontends whose maps directory is
 	// waiting to be removed. A frontend is queued when a committed configuration no
 	// longer declares it, and stays queued while the removal fails: the diffs that
 	// carried the deletion are reset once applied, so nothing else would retry it.
 	frontendsPendingMapsRemoval map[string]struct{}
 	params                      params.Params
+	submissionID                atomic.Uint64
 }
 
 var _ AppManager = &AppManagerImpl{}
 
 func NewAppManager(ctx context.Context, wg *sync.WaitGroup,
 	cfgCh chan diffs.HaproxyConfDiffs,
-	// runtimeClientCh chan runtime.Runtime,
+	resultsCh chan diffs.HaproxyConfResult,
+	initial structured.Structured,
 	haproxyClient api.HAProxyClient,
 	p process.Process,
 	param params.Params,
 	logger *slog.Logger,
 	mapsStorage storage.MapsStorage,
-	recorder reload.Recorder,
 ) (AppManager, error) {
 	mylogger := logger.With(logging.LogAttrCategory(logging.LogCategoryApp))
 
 	reload.Instance().SetLogger(logger)
 
-	return &AppManagerImpl{
+	manager := &AppManagerImpl{
 		client:                      haproxyClient,
 		process:                     p,
 		ctx:                         ctx,
@@ -81,10 +84,50 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup,
 		logger:                      mylogger,
 		params:                      param,
 		haproxyCfgCh:                cfgCh,
+		resultsCh:                   resultsCh,
 		mapsStorage:                 mapsStorage,
-		reload:                      recorder,
+		reload:                      haproxyClient.Recorder(),
 		frontendsPendingMapsRemoval: map[string]struct{}{},
-	}, nil
+	}
+	manager.applyLoop = newApplyLoop(
+		newAppliedSections(initial),
+		func(_ context.Context, set diffs.HaproxyConfDiffs) error {
+			// Each attempt owns its reload reasons: a reason recorded by a failed
+			// attempt must not make the next one reload.
+			manager.reload.Reset()
+			return manager.applyCfgUpdates(set)
+		},
+		manager.emitResult,
+		time.Now,
+	)
+
+	return manager, nil
+}
+
+// emitResult publishes one attempt's outcome. The result is advisory: a full
+// channel drops the oldest result rather than blocking the apply or the
+// receive loop.
+func (h *AppManagerImpl) emitResult(set diffs.HaproxyConfDiffs, err error) {
+	result := diffs.HaproxyConfResult{
+		SubmissionID:                           h.submissionID.Add(1),
+		Err:                                    err,
+		ObservedGenerationsByOwner:             set.ObservedGenerationsByOwner(),
+		VirtualListenerNamesWithFrontendPolicy: set.VirtualListenerNamesWithFrontendPolicy,
+		FrontendPolicyGenerations:              set.FrontendPolicyGenerations,
+	}
+	select {
+	case h.resultsCh <- result:
+		return
+	default:
+	}
+	select {
+	case <-h.resultsCh:
+	default:
+	}
+	select {
+	case h.resultsCh <- result:
+	default:
+	}
 }
 
 func (h *AppManagerImpl) HaproxyClient() api.HAProxyClient {
@@ -100,7 +143,8 @@ func (h *AppManagerImpl) Run() {
 	// reference, before the controller can submit a single diff.
 	h.removeOrphanMapsDirectories()
 
-	// Goroutine to listen on haproxyCfgCh and perform the haproxy configuration update
+	// The receive loop only enqueues: it must never run an apply, or Gate's
+	// send would block for as long as a remote apply takes.
 	h.wg.Go(func() {
 		for {
 			select {
@@ -111,15 +155,14 @@ func (h *AppManagerImpl) Run() {
 				)
 				return
 			case haproxyCfg := <-h.haproxyCfgCh:
-				err := h.applyCfgUpdates(haproxyCfg)
-				if err != nil {
-					h.logger.LogAttrs(
-						context.Background(), slog.LevelError, "failed to update Haproxy config",
-						logging.LogAttrError(err),
-					)
-				}
+				h.applyLoop.enqueue(haproxyCfg)
 			}
 		}
+	})
+
+	// The worker owns recovery: merge, retry, suspend and promote.
+	h.wg.Go(func() {
+		h.applyLoop.run(h.ctx)
 	})
 }
 
@@ -135,11 +178,6 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 		// Should not happen, already checked before
 		return nil
 	}
-
-	// Log, send result to the controller to update status
-	defer func() {
-		h.confUpdateProcessed(haproxyCfgDiffs, err)
-	}()
 
 	// -----------------
 	// Start transaction
@@ -499,72 +537,4 @@ func (h *AppManagerImpl) processUpdate(updated structured.Structured, mergeStrat
 	}
 
 	return errors.Result()
-}
-
-func (h *AppManagerImpl) confUpdateProcessed(haproxyCfgDiffs diffs.HaproxyConfDiffs, err error) {
-	h.client.APIDisposeTransaction()
-
-	result := gatehaproxy.HaproxyConfUpdateResult{
-		Error:                   err,
-		UpdatedSectionsMetaData: make(map[string]any),
-	}
-
-	// Frontends
-	for _, fe := range haproxyCfgDiffs.Created.Frontends {
-		addFrontendMetadataToResult(result.UpdatedSectionsMetaData, fe)
-	}
-	for _, fe := range haproxyCfgDiffs.Updated.Frontends {
-		addFrontendMetadataToResult(result.UpdatedSectionsMetaData, fe)
-	}
-	for _, fe := range haproxyCfgDiffs.Deleted.Frontends {
-		addFrontendMetadataToResult(result.UpdatedSectionsMetaData, fe)
-	}
-	// Backends
-	for _, be := range haproxyCfgDiffs.Created.Backends {
-		addBackendMetadataToResult(result.UpdatedSectionsMetaData, be)
-	}
-	for _, be := range haproxyCfgDiffs.Updated.Backends {
-		addBackendMetadataToResult(result.UpdatedSectionsMetaData, be)
-	}
-	for _, be := range haproxyCfgDiffs.Deleted.Backends {
-		addBackendMetadataToResult(result.UpdatedSectionsMetaData, be)
-	}
-
-	h.logger.LogAttrs(context.Background(), slog.LevelInfo, "Haproxy configuration update result",
-		slog.Any("result", result))
-
-	if haproxyCfgDiffs.Done != nil {
-		h.logger.LogAttrs(context.Background(), slog.LevelInfo, "[sending] HUG => CONTROLLER: DIFFS (Done)")
-		close(haproxyCfgDiffs.Done)
-	}
-
-	if haproxyCfgDiffs.ResultCh != nil {
-		confResult := diffs.HaproxyConfResult{
-			Err:                        err,
-			ReloadFailed:               h.reload.ReloadFailed(),
-			ObservedGenerationsByOwner: haproxyCfgDiffs.ObservedGenerationsByOwner(),
-		}
-		h.logger.LogAttrs(context.Background(), slog.LevelInfo, "[sending] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", confResult))
-		select {
-		case haproxyCfgDiffs.ResultCh <- confResult:
-		default:
-			// TODO: check with the team
-			h.logger.LogAttrs(
-				context.Background(), slog.LevelError,
-				"dropping haproxy conf result: ResultCh is full",
-			)
-		}
-	}
-}
-
-func addFrontendMetadataToResult(meta map[string]any, fe *models.Frontend) {
-	if fe != nil {
-		meta[fe.Name] = fe.Metadata
-	}
-}
-
-func addBackendMetadataToResult(meta map[string]any, be *models.Backend) {
-	if be != nil {
-		meta[be.Name] = be.Metadata
-	}
 }

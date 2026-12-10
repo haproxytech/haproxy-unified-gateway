@@ -31,6 +31,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/version"
 	controller "github.com/haproxytech/haproxy-unified-gateway/k8s/gate"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 
@@ -78,40 +79,12 @@ func main() {
 		panic(err)
 	}
 	var wg sync.WaitGroup
-
-	// Haproxy clients (runtime and configuration)
-	gateconfig := cntlr.Configuration
-	applierReload := reload.NewRecorder(gateconfig.Logger)
-	haproxyClient, err := api.New(gateconfig.Logger.With(logging.LogAttrCategory(logging.LogCategoryHaproxyCfgMgr)), applierReload, gateconfig.HaproxyParams.CfgDir,
-		gateconfig.HaproxyParams.MainCfgFile, gateconfig.HaproxyParams.HaproxyBinary, gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile)
-	if err != nil {
-		err = fmt.Errorf("failed to initialize haproxy API client: %w", err)
-		panic(err)
-	}
-	params := haproxyparams.Params{
-		Test:           hugConfig.Test,
-		UseWithGopherd: hugConfig.UseWithGopherd,
-		HaproxyDirs:    hugConfig.HaproxyDirs,
-		ForceRestart:   hugConfig.ForceRestartHaproxyAtStartup,
-	}
-	p := process.New(params, haproxyClient, gateconfig.Logger)
-	p.SetAPI(haproxyClient)
 	mapsStorage := storage.NewMapsStorage(cntlr.Configuration.Logger, cntlr.Configuration.HaproxyParams.MapsDir, cntlr.Configuration.HaproxyParams.StoreMapsStructureType)
-	// ----------------
-	// Start Haproxy App manager
-	haproxyAppManager, err := haproxymgr.NewAppManager(ctx, &wg,
-		gateconfig.TransferHaproxyConfChannel,
-		// runtimeClientCh,
-		haproxyClient, p,
-		params,
-		gateconfig.Logger,
-		mapsStorage,
-		applierReload)
+
+	haproxyAppManager, err := startHaproxyAppManager(ctx, &wg, &cntlr, hugConfig, mapsStorage)
 	if err != nil {
 		panic(err)
 	}
-	cntlr.HaproxyClient = haproxyClient
-	haproxyAppManager.Run()
 
 	// ----------------
 	// Start the controller
@@ -138,4 +111,43 @@ func main() {
 	// Wait for background goroutines to finish
 	wg.Wait()
 	cntlr.Configuration.Logger.Info("Graceful shutdown complete. Exiting.")
+}
+
+// startHaproxyAppManager builds the HAProxy client and the applier, wires the
+// diff and result channels, and starts the applier.
+func startHaproxyAppManager(
+	ctx context.Context, wg *sync.WaitGroup, cntlr *controller.Controller,
+	hugConfig hugconfig.HUGConfig, mapsStorage storage.MapsStorage,
+) (haproxymgr.AppManager, error) {
+	gateconfig := cntlr.Configuration
+	applierReload := reload.NewRecorder(gateconfig.Logger)
+	applyResultsCh := make(chan diffs.HaproxyConfResult, 64)
+	cntlr.Configuration.ApplyResultChannel = applyResultsCh
+
+	haproxyClient, err := api.New(gateconfig.Logger.With(logging.LogAttrCategory(logging.LogCategoryHaproxyCfgMgr)), applierReload,
+		gateconfig.HaproxyParams.CfgDir, gateconfig.HaproxyParams.MainCfgFile, gateconfig.HaproxyParams.HaproxyBinary,
+		gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize haproxy API client: %w", err)
+	}
+
+	params := haproxyparams.Params{
+		Test:           hugConfig.Test,
+		UseWithGopherd: hugConfig.UseWithGopherd,
+		HaproxyDirs:    hugConfig.HaproxyDirs,
+		ForceRestart:   hugConfig.ForceRestartHaproxyAtStartup,
+	}
+	p := process.New(params, haproxyClient, gateconfig.Logger)
+	p.SetAPI(haproxyClient)
+
+	appManager, err := haproxymgr.NewAppManager(ctx, wg, gateconfig.TransferHaproxyConfChannel, applyResultsCh,
+		gateconfig.InitialStructuredHaproxyConf, haproxyClient, p, params, gateconfig.Logger, mapsStorage)
+	if err != nil {
+		return nil, err
+	}
+
+	cntlr.HaproxyClient = haproxyClient
+	appManager.Run()
+
+	return appManager, nil
 }
