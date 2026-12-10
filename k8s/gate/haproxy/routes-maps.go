@@ -17,34 +17,16 @@ package haproxy
 import (
 	"context"
 	"log/slog"
-	"regexp"
-	"strings"
 
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/metrics"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 )
-
-var re = regexp.MustCompile(`\\+`)
-
-// ErrMapRuntimeUpdate is an error type for runtime map update failures
-type ErrMapRuntimeUpdate struct {
-	Err     error
-	Type    string
-	MapName string
-	Key     string
-	Value   string
-}
-
-func (e *ErrMapRuntimeUpdate) Error() string {
-	return "runtime " + e.Type + " map error: map '" + e.MapName + "', key '" + e.Key + "', value '" + e.Value + "': " + e.Err.Error()
-}
 
 func (b *RouteMgrImpl) fillMaps() {
 	b.fillMapsForHTTPRoutes()
@@ -458,148 +440,4 @@ func (b *RouteMgrImpl) fillMapsForHTTPRoutes() {
 			logging.LogAttrError(errs.Result()),
 		)
 	}
-}
-
-func (b *RouteMgrImpl) writeMaps() error {
-	if !b.topManager.params.StoreMapsOnDisk {
-		return nil
-	}
-
-	var errs utils.Errors
-	mapsStorage := b.topManager.params.mapsStorage
-	for _, mapDir := range mapsStorage.GetMaps() {
-		if mapDir == nil {
-			continue
-		}
-		for _, mapFile := range mapDir {
-			if err := mapFile.WriteOnDiskIfChanged(); err != nil {
-				metrics.MapStorageOperations.WithLabelValues("write", "error").Inc()
-				errs.Add(err)
-			} else {
-				metrics.MapStorageOperations.WithLabelValues("write", "ok").Inc()
-			}
-		}
-	}
-	if len(errs) > 0 {
-		b.topManager.logger.LogAttrs(
-			context.Background(), slog.LevelError, "Failed to fill maps for HTTP routes",
-			logging.LogAttrError(errs.Result()),
-		)
-	}
-	return errs.Result()
-}
-
-// runtimeMapSync updates the runtime maps through runtime API
-func (b *RouteMgrImpl) runtimeMapSync() error {
-	mapsStorage := b.topManager.params.mapsStorage
-	runtimeClient := b.topManager.haproxyClient.RuntimeClient()
-
-	for _, mapFiles := range mapsStorage.GetMaps() {
-		for _, mapData := range mapFiles {
-			if len(mapData.Entries) == 0 {
-				continue
-			}
-			mapID, err := b.getMapID(mapData.Path.FullPath())
-			if err != nil {
-				b.topManager.logger.LogAttrs(
-					context.Background(), slog.LevelError,
-					"map [runtime] show maps error",
-					logging.LogAttrMapFilePath(mapData.Path.FileName),
-					logging.LogAttrError(err),
-				)
-				return err
-			}
-			if mapID == "" {
-				b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "map [runtime] skipping as mapID is empty", slog.String("map", mapData.Path.FileName))
-				continue
-			}
-			for entryKey, entryValue := range mapData.Entries {
-				key := escapeSlashForRuntime(entryKey.Hostname)
-				if entryKey.Path != "" {
-					key += entryKey.Path
-				}
-				routeValue := mapData.BuildValue(entryValue.DesiredValue)
-				// The CLI splits on whitespace, same framing as the map file.
-				if maps.IsUnsafeEntry(entryKey.Hostname+entryKey.Path, routeValue) {
-					b.topManager.logger.LogAttrs(context.Background(), slog.LevelError,
-						"map [runtime] entry skipped: separator in key or value",
-						slog.String("map", mapData.Path.FileName), slog.String("key", key))
-					continue
-				}
-				// if routeValue is empty, delete the entry
-				if routeValue == "" {
-					b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Deleting map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
-					err := runtimeClient.DeleteMapEntry(mapID, key)
-					if err != nil {
-						metrics.MapStorageOperations.WithLabelValues("runtime_delete", "error").Inc()
-						b.topManager.logger.LogAttrs(
-							context.Background(), slog.LevelError,
-							"[failure] Deleting map [runtime] entry",
-							logging.LogAttrMapFilePath(mapData.Path.FileName),
-							slog.String("key", key),
-							logging.LogAttrError(err),
-						)
-						return err
-					}
-					metrics.MapStorageOperations.WithLabelValues("runtime_delete", "ok").Inc()
-					b.topManager.logger.LogAttrs(
-						context.Background(), slog.LevelInfo,
-						"[success] Deleting map [runtime] entry",
-						logging.LogAttrMapFilePath(mapData.Path.FileName),
-						slog.String("key", key),
-					)
-					continue
-				}
-				// else update the entry
-				b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Set map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
-
-				err := runtimeClient.SetMapEntry(mapID, key, routeValue)
-				if err != nil {
-					if strings.Contains(err.Error(), "entry not found") {
-						err = runtimeClient.AddMapEntry(mapID, key, routeValue)
-					}
-					if err != nil {
-						metrics.MapStorageOperations.WithLabelValues("runtime_set", "error").Inc()
-						b.topManager.logger.LogAttrs(
-							context.Background(), slog.LevelError,
-							"[failure] Set map [runtime] entry",
-							slog.String("map", mapData.Path.FileName),
-							slog.String("key", key),
-							logging.LogAttrError(err),
-						)
-						return err
-					}
-				}
-				metrics.MapStorageOperations.WithLabelValues("runtime_set", "ok").Inc()
-				b.topManager.logger.LogAttrs(
-					context.Background(), slog.LevelDebug,
-					"[success] Set map [runtime] entry",
-					slog.String("map", mapData.Path.FileName),
-					slog.String("key", key),
-				)
-			}
-		}
-	}
-	return nil
-}
-
-func (b *RouteMgrImpl) getMapID(fullPath string) (string, error) {
-	runtimeClient := b.topManager.haproxyClient.RuntimeClient()
-	// find the id of a map entry
-	shownMaps, err := runtimeClient.ShowMaps()
-	if err != nil {
-		return "", err
-	}
-	for _, m := range shownMaps {
-		if m.File == fullPath {
-			return "#" + m.ID, nil
-		}
-	}
-	return "", nil
-}
-
-func escapeSlashForRuntime(key string) string {
-	return re.ReplaceAllStringFunc(key, func(s string) string {
-		return `\` + s
-	})
 }

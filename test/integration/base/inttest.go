@@ -265,10 +265,13 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 		panic(err)
 	}
 	params := haproxyparams.Params{
-		Test:           hugConfig.Test,
-		UseWithGopherd: hugConfig.UseWithGopherd,
-		HaproxyDirs:    hugConfig.HaproxyDirs,
-		ForceRestart:   true,
+		Test:                   hugConfig.Test,
+		UseWithGopherd:         hugConfig.UseWithGopherd,
+		HaproxyDirs:            hugConfig.HaproxyDirs,
+		ForceRestart:           true,
+		RuntimeUpdateHaproxy:   gateconfig.HaproxyParams.RuntimeUpdateHaproxy,
+		StoreMapsOnDisk:        gateconfig.HaproxyParams.StoreMapsOnDisk,
+		StoreCertificateOnDisk: gateconfig.HaproxyParams.StoreCertificateOnDisk,
 	}
 	p := process.New(params, haproxyClient, gateconfig.Logger)
 	p.SetAPI(haproxyClient)

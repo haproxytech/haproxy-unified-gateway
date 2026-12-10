@@ -1,9 +1,12 @@
 package haproxy
 
 import (
+	"io"
+	"log/slog"
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
+	"github.com/stretchr/testify/require"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -255,4 +258,15 @@ func TestResolveEntryLazyInit(t *testing.T) {
 	if m2["backend-a"] == nil {
 		t.Error("second resolveEntry call returned a fresh map, wanted the same instance")
 	}
+}
+
+// A missing map file must be sent to the applier so it can create the empty
+// placeholder the configuration references -- unless maps are not stored on
+// disk at all, in which case only changes are delivered.
+func TestMapFileNeedsDeliveryHonoursStoreMapsOnDisk(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	state := maps.NewMapFileState(t.TempDir(), "missing.map", logger)
+
+	require.True(t, mapFileNeedsDelivery(state, true), "the file is absent and the configuration references it")
+	require.False(t, mapFileNeedsDelivery(state, false), "no file is written in runtime-only mode")
 }

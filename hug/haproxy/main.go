@@ -184,6 +184,21 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 		return nil
 	}
 
+	// A transaction left open by an error would poison the next attempt.
+	defer h.client.APIDisposeTransaction()
+
+	// -----------------
+	// Write the map files before the commit: a committed configuration must never
+	// reference a file that is absent.
+
+	if err = h.applyMapsOnDisk(haproxyCfgDiffs.Maps); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelError, "failed to write the map files",
+			logging.LogAttrError(err),
+		)
+		return err
+	}
+
 	// -----------------
 	// Start transaction
 
@@ -231,29 +246,47 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	maps.Copy(h.frontendsPendingMapsRemoval, deletedFrontends)
 	h.removePendingMapsDirectoriesFromFrontends()
 
+	// Push the map entries now that the configuration is committed. The file on
+	// disk is the source of truth: a failed push only forces the reload below.
+	if err = h.syncMapsToRuntime(haproxyCfgDiffs.Maps); err != nil {
+		h.reload.SetReload("runtime map update failed")
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelWarn, "runtime map update failed, reloading",
+			logging.LogAttrError(err),
+		)
+	}
+
 	// -----------------
 	// Reload ?
 	// ReloadNeed carries the controller's intent: a reload that was committed but
 	// not applied is retried on the next cycle with an empty diff set, so the
 	// flag must be honoured here as well as the reload manager's own.
 	if h.reload.NeedReload() || haproxyCfgDiffs.ReloadNeed {
-		h.logger.LogAttrs(context.Background(), slog.LevelInfo,
-			"Haproxy reload")
-		msg := ""
-		if msg, err = h.process.Service("reload"); err != nil {
-			h.logger.LogAttrs(
-				context.Background(), slog.LevelError, "failed to reload Haproxy",
-				slog.String("reason", msg),
-				logging.LogAttrError(err),
-			)
-			h.reload.SetReloadFailure()
+		if err = h.reloadIfNeeded(); err != nil {
 			return err
 		}
-		metrics.HaproxyReloadTotal.Inc()
-		h.logger.LogAttrs(context.Background(), slog.LevelInfo,
-			"Haproxy reloaded")
 	}
 
+	return nil
+}
+
+// reloadIfNeeded reloads the running process. A refused reload is recorded so
+// the next attempt retries the reload alone, not the sections already in the
+// file.
+func (h *AppManagerImpl) reloadIfNeeded() error {
+	h.logger.LogAttrs(context.Background(), slog.LevelInfo, "Haproxy reload")
+	msg, err := h.process.Service("reload")
+	if err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelError, "failed to reload Haproxy",
+			slog.String("reason", msg),
+			logging.LogAttrError(err),
+		)
+		h.reload.SetReloadFailure()
+		return err
+	}
+	metrics.HaproxyReloadTotal.Inc()
+	h.logger.LogAttrs(context.Background(), slog.LevelInfo, "Haproxy reloaded")
 	return nil
 }
 
