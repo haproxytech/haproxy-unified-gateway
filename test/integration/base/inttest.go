@@ -283,15 +283,17 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 
 	// // ----------------
 	// // Start Haproxy App manager
-	haproxyAppManager, err := haproxymgr.NewAppManager(test.Ctx, &wg,
-		gateconfig.TransferHaproxyConfChannel,
-		applyResultsCh,
-		gateconfig.InitialStructuredHaproxyConf,
-		haproxyClient, p,
-		params,
-		gateconfig.Logger,
-		mapsStorage,
-		certificateStorage)
+	haproxyAppManager, err := haproxymgr.NewAppManager(test.Ctx, &wg, haproxymgr.AppManagerConfig{
+		HaproxyCfgCh:       gateconfig.TransferHaproxyConfChannel,
+		ResultsCh:          applyResultsCh,
+		Initial:            gateconfig.InitialStructuredHaproxyConf,
+		HaproxyClient:      haproxyClient,
+		Process:            p,
+		Params:             params,
+		Logger:             gateconfig.Logger,
+		MapsStorage:        mapsStorage,
+		CertificateStorage: certificateStorage,
+	})
 	if err != nil {
 		panic(err)
 	}
