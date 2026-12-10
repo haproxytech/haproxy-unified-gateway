@@ -103,3 +103,27 @@ func TestCollectorQueuesResultsAndSignalsTheLoop(t *testing.T) {
 	}
 	require.Len(t, handler.pendingResults, 1)
 }
+
+// Several results drained together must produce one status dispatch, not one per
+// result: each dispatch makes the status worker read every target before it can
+// decide nothing changed.
+func TestApplyResultsAreMergedIntoOneStatusDispatch(t *testing.T) {
+	updater := &countingStatusUpdater{}
+	handler := newApplyResultTestHandler(updater, make(chan diffs.HaproxyConfResult))
+	handler.pendingResults = []diffs.HaproxyConfResult{
+		{
+			GatewayObservedGenerations: diffs.GatewayObservedGenerations{
+				{Namespace: "a", Name: "g1"}: 1,
+			},
+		},
+		{
+			GatewayObservedGenerations: diffs.GatewayObservedGenerations{
+				{Namespace: "a", Name: "g2"}: 1,
+			},
+		},
+	}
+
+	handler.drainApplyResults(t.Context())
+
+	require.Equal(t, 1, updater.published, "the whole drain dispatches one feedback status batch")
+}

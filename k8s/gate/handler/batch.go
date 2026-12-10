@@ -197,23 +197,6 @@ func (h *eventHandlerImpl) collectApplyResults(ctx context.Context) {
 	}
 }
 
-// drainApplyResults applies every result already queued. It never waits: a
-// result that arrives later is picked up by the next batch.
-func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
-	for {
-		h.resultsMu.Lock()
-		if len(h.pendingResults) == 0 {
-			h.resultsMu.Unlock()
-			return
-		}
-		result := h.pendingResults[0]
-		h.pendingResults = h.pendingResults[1:]
-		h.resultsMu.Unlock()
-
-		h.applyResult(ctx, result)
-	}
-}
-
 func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.EventBatch) {
 	start := time.Now()
 
@@ -329,17 +312,39 @@ func (h *eventHandlerImpl) updateClusterStore(event any) {
 	}
 }
 
-// applyResult stamps the listener Programmed conditions and the resource
-// statuses from one apply result. Results are advisory: nothing here feeds back
-// into the diff computation, so a late result can neither replay nor drop a set.
-func (h *eventHandlerImpl) applyResult(ctx context.Context, result diffs.HaproxyConfResult) {
-	h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", result))
-	gatetree := h.treeBuilder.GetTree()
-	for gwKey, gen := range result.GatewayObservedGenerations {
-		gatetree.UpdateListenerProgrammedCondition(gwKey, gen, result.Err)
+// drainApplyResults applies every result already queued, in arrival order, and
+// dispatches one status batch for the whole drain. It never waits: a result that
+// arrives later is picked up by the next batch.
+//
+// Applying each result to the tree in order keeps the latest outcome per Gateway
+// and preserves Gateways only an older result named. Dispatching once matters to
+// the API server: every dispatch makes the status worker read each target before
+// it can decide nothing changed.
+func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
+	h.resultsMu.Lock()
+	results := h.pendingResults
+	h.pendingResults = nil
+	h.resultsMu.Unlock()
+	if len(results) == 0 {
+		return
 	}
+
+	observedGenerations := make(diffs.GatewayObservedGenerations)
+	for _, result := range results {
+		h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", result))
+		gatetree := h.treeBuilder.GetTree()
+		for gwKey, generation := range result.GatewayObservedGenerations {
+			gatetree.UpdateListenerProgrammedCondition(gwKey, generation, result.Err)
+			if previous, recorded := observedGenerations[gwKey]; !recorded || generation > previous {
+				observedGenerations[gwKey] = generation
+			}
+		}
+	}
+
+	gatetree := h.treeBuilder.GetTree()
 	gateways := gatetree.RLockGateways()
-	updates := h.statusUpdater.PrepareFeedbackStatusUpdate(result, gateways)
+	updates := h.statusUpdater.PrepareFeedbackStatusUpdate(
+		diffs.HaproxyConfResult{GatewayObservedGenerations: observedGenerations}, gateways)
 	gatetree.RUnlockGateways()
 	h.statusUpdater.UpdateStatus(ctx, updates)
 }
