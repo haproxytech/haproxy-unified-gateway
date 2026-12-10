@@ -45,7 +45,7 @@ type HaproxyConfMgrImpl struct {
 	// backendsImpactedInCycle are all the upserted/deleted backends in the refresh cycle
 	backendsImpactedInCycle BackendsImpactedInCycle
 	metadataManager         metadata.Manager
-	k8sClient     client.Client
+	k8sClient               client.Client
 	// Backend owners
 	backendOwners   BackendReferencedBy // map[backendName] -> map[ownerType] -> map[ownerName] -> struct{}
 	logger          *slog.Logger
