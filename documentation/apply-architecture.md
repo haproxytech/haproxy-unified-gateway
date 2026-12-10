@@ -23,6 +23,9 @@ non-blocking split between the Gate library and the applier:
 - `|`/`v` is either within-goroutine progression or a queue-to-worker handoff.
 - Time runs top to bottom. The left lane is GATE; the right lane is
   APPLIER (HUG/Fusion applier).
+- "Batch goroutine" means the goroutine currently running `HandleEventBatch`.
+  The EventLoop starts a fresh one per batch but serializes them, so only one
+  exists at a time.
 - There are **two doorbells**, and they wake different components:
   - `resultsReady` (cap 1): result collector → GATE EventLoop, "a result is
     queued, run a batch".
@@ -31,7 +34,7 @@ non-blocking split between the Gate library and the applier:
 
 ```
 +---------------------------------------------+      +------------------------------------------+
-| GATE: one EventLoop goroutine               |      | APPLIER (HUG/Fusion applier)             |
+| GATE: EventLoop, one batch at a time        |      | APPLIER (HUG/Fusion applier)             |
 |                                             |      |                                          |
 | HandleEventBatch                            |      | receive loop (enqueue only)              |
 |   buildGateTree -> GateTree                 |      |                                          |
@@ -69,10 +72,12 @@ The numbered arrows:
 3. The worker emits a status result on `ApplyResultChannel`. The always-on
    collector (a different goroutine) receives it, appends it to
    `pendingResults` (3b), and pings `resultsReady` (5).
-4. **Pull, not push.** The EventLoop goroutine, running a later batch, swaps
+4. **Pull, not push.** The EventLoop, running a later batch, swaps
    `pendingResults` under the mutex and dispatches status. The collector never
-   calls into the Gate goroutine, and "a later batch" is another iteration of
-   the *same* EventLoop goroutine, not a different one.
+   calls into the Gate side. A batch runs on a goroutine the EventLoop starts,
+   but the loop serializes batches with the `handling` flag and the
+   `handlingDone` handshake: that, not goroutine identity, is what keeps the
+   GateTree single-owner.
 5. `resultsReady` (cap 1) is the doorbell that makes the EventLoop run that
    later batch; it coalesces.
 6. The 1-minute pending-removal timer only rings `wake`; the retry itself runs
@@ -136,12 +141,11 @@ for {
 }
 ```
 
-It touches no tree and never calls into the Gate goroutine. It writes to the
-shared `pendingResults` slice under the mutex and rings `resultsReady`. The
-EventLoop goroutine later **pulls** that slice while running a batch — "later"
-means a later iteration of the same batch-running goroutine, not another
-goroutine. It applies the results in arrival order on its own goroutine, which
-is why the GateTree has a single owner and needs no lock around it.
+It touches no tree and never calls into the Gate side. It writes to the shared
+`pendingResults` slice under the mutex and rings `resultsReady`. The EventLoop
+later **pulls** that slice while running a batch. Batches never overlap — the
+loop's `handling` flag and `handlingDone` handshake serialize them — so the
+GateTree always has one owner and needs no lock around it.
 
 `resultsReady` is only a doorbell: "there is at least one result to drain; run a
 batch now instead of waiting for the sync period." It coalesces (capacity 1):
@@ -258,8 +262,10 @@ receive loop          applyLoop.run (worker)             runtime/process
 
 **Invariant:** a committed configuration never references a file that is absent,
 including across a crash. New files precede the commit; removals follow it. A
-crash in between leaves unreferenced files, which the startup orphan sweep
-collects; it cannot leave a configuration HAProxy refuses to load.
+crash in between leaves unreferenced map files and directories, which the
+startup orphan sweep collects. Certificate files are not swept: an unreferenced
+one stays until removed by hand. Neither case can leave a configuration HAProxy
+refuses to load.
 
 ### Queue state machine
 
@@ -269,7 +275,7 @@ inFlight != nil   --enqueue-->  pending = merge(pending, set)
 inFlight failed   --retry-->    attempts++; same fingerprint -> eventually suspend
 inFlight failed   --new set in pending--> merge pending into inFlight, fresh budget
 suspended         --new set-->  merge into inFlight, resume
-suspended         --1 min-->    retry once with a fresh budget
+suspended         --1 min-->    restart the attempt budget
 success           ---------->   applied.commit(set); inFlight = pending; pending = nil
 ```
 
@@ -278,8 +284,9 @@ committed configuration: absent key becomes a create, present key an update, a
 deletion of an absent key is dropped, and map snapshots replace whole files per
 path with the newest winning.
 
-Retry timing: `1s, 2s, 4s`; after 3 failures of the same input fingerprint the
-set is suspended and retried once a minute. Gate never waits for any of this.
+Retry timing: `1s, 2s`; the third failure of the same input fingerprint suspends
+the set, and the suspension restarts the budget once a minute. Gate never waits
+for any of this.
 
 ### Server removal (MR 1359 pattern)
 
