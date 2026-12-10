@@ -112,6 +112,18 @@ func TestMergeUnionsReloadAndPolicyIntent(t *testing.T) {
 	require.Equal(t, int64(1), got.FrontendPolicyGenerations[types.NamespacedName{Namespace: "b", Name: "q"}])
 }
 
+// The two merge strategies are independent: a set that only changed the Global
+// strategy must not drop the Defaults strategy the in-flight set carried.
+func TestMergeKeepsBothMergeStrategies(t *testing.T) {
+	base := emptyDiffs()
+	base.MergeStrategies = diffs.MergeStrategies{Global: "override"}
+	incoming := emptyDiffs()
+	incoming.MergeStrategies = diffs.MergeStrategies{Defaults: "append"}
+
+	got := merge(base, incoming, appliedSections{})
+	require.Equal(t, diffs.MergeStrategies{Global: "override", Defaults: "append"}, got.MergeStrategies)
+}
+
 // A backend's server set travels with the section; the newest section content
 // wins, and a backend the file lost becomes a creation again.
 func TestMergeKeepsTheNewestBackendContent(t *testing.T) {

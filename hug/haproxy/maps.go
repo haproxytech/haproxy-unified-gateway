@@ -34,13 +34,6 @@ type mapRuntimeOps interface {
 	ShowMaps() (models.Maps, error)
 }
 
-func (h *AppManagerImpl) mapRuntime() mapRuntimeOps {
-	if h.mapRuntimeOverride != nil {
-		return h.mapRuntimeOverride
-	}
-	return h.client.RuntimeClient()
-}
-
 // applyMapsOnDisk writes the changed map snapshots before the configuration is
 // committed: a committed configuration must never reference a file that is
 // absent. A failure here fails the attempt before anything is written to the
@@ -69,28 +62,34 @@ func (h *AppManagerImpl) syncMapsToRuntime(snapshots map[string]*maps.MapFileSta
 		return nil
 	}
 
-	runtimeClient := h.mapRuntime()
+	runtimeClient := h.mapRuntime
+
+	// One show maps for the whole pass: every changed file would otherwise pay
+	// its own identical round trip, on every retry.
+	shownMaps, err := runtimeClient.ShowMaps()
+	if err != nil {
+		h.logger.LogAttrs(context.Background(), slog.LevelError, "map [runtime] show maps error",
+			logging.LogAttrError(err))
+		return err
+	}
+	mapIDs := make(map[string]string, len(shownMaps))
+	for _, shownMap := range shownMaps {
+		mapIDs[shownMap.File] = "#" + shownMap.ID
+	}
 
 	var errs utils.Errors
 	for _, mapData := range snapshots {
 		if mapData == nil || len(mapData.Entries) == 0 {
 			continue
 		}
-		mapID, err := h.getMapID(mapData.Path.FullPath())
-		if err != nil {
-			h.logger.LogAttrs(
-				context.Background(),
-				slog.LevelError,
-				"map [runtime] show maps error",
-				logging.LogAttrMapFilePath(mapData.Path.FileName),
-				logging.LogAttrError(err),
-			)
-			errs.Add(err)
-			continue
-		}
+		mapID := mapIDs[mapData.Path.FullPath()]
 		if mapID == "" {
-			h.logger.LogAttrs(context.Background(), slog.LevelDebug,
-				"map [runtime] skipping as mapID is empty", slog.String("map", mapData.Path.FileName))
+			// The process has not loaded this file. The same attempt has a reload
+			// pending: the config change that introduced the map also upserts its
+			// frontend, and the reload loads the file applyMapsOnDisk wrote.
+			h.logger.LogAttrs(context.Background(), slog.LevelInfo,
+				"map [runtime] not loaded in the running process, the reload applies its file",
+				slog.String("map", mapData.Path.FileName))
 			continue
 		}
 		errs.Add(h.syncMapFile(runtimeClient.ExecuteRaw, mapID, mapData))
@@ -176,21 +175,6 @@ func (h *AppManagerImpl) syncMapFile(exec rawExecutor, mapID string, mapData *ma
 	return errs.Result()
 }
 
-func (h *AppManagerImpl) getMapID(fullPath string) (string, error) {
-	runtimeClient := h.mapRuntime()
-	// find the id of a map entry
-	shownMaps, err := runtimeClient.ShowMaps()
-	if err != nil {
-		return "", err
-	}
-	for _, m := range shownMaps {
-		if m.File == fullPath {
-			return "#" + m.ID, nil
-		}
-	}
-	return "", nil
-}
-
 // escapeSlashForRuntime escapes CLI metacharacters in a map key: the runtime
 // socket splits on whitespace, and ';' separates chained commands.
 func escapeSlashForRuntime(key string) string {
@@ -220,11 +204,10 @@ func rawMapCommand(exec rawExecutor, command string) error {
 	if err != nil {
 		return fmt.Errorf("%w [%s]", err, command)
 	}
-	if len(out) > 4 {
-		switch out[0:4] {
-		case "[3]:", "[2]:", "[1]:", "[0]:":
-			return fmt.Errorf("[%c] %s [%s]", out[1], out[4:], command)
-		}
+	// The "[N]:" reply framing is shared with the server commands: one
+	// classifier keeps the two paths from drifting.
+	if err := rawRuntimeError(out); err != nil {
+		return fmt.Errorf("%w [%s]", err, command)
 	}
 	return nil
 }

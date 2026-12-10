@@ -295,3 +295,30 @@ func TestApplyLoopRunsAfterIdleOnWake(t *testing.T) {
 		t.Fatal("the worker did not run the idle hook on a wake without a set")
 	}
 }
+
+// A suspended set must be retried once the interval elapses, without any new
+// input: a transient failure must converge on a quiet cluster.
+func TestApplyLoopRetriesAfterTheSuspensionInterval(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	attempts := make(chan struct{}, 8)
+	loop := newApplyLoop(appliedSections{}, func(context.Context, diffs.HaproxyConfDiffs) error {
+		attempts <- struct{}{}
+		return errors.New("still refused")
+	}, func(diffs.HaproxyConfDiffs, error) {}, time.Now)
+	loop.retryDelay = func(int) time.Duration { return time.Millisecond }
+	loop.suspendAfter = 1
+	loop.retryInterval = 20 * time.Millisecond
+
+	go loop.run(ctx)
+	loop.enqueue(frontendDiff("created", "a", "1"))
+
+	for range 2 {
+		select {
+		case <-attempts:
+		case <-time.After(time.Second):
+			t.Fatal("the loop did not retry after the suspension interval elapsed")
+		}
+	}
+}

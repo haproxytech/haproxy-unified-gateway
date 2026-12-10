@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
@@ -33,10 +34,11 @@ import (
 
 type certOrderStorage struct {
 	storage.CertificateStorage
-	wrote      bool
-	writeErr   error
-	deleted    int
-	crtListOps int
+	wrote       bool
+	writeErr    error
+	deleted     int
+	crtListOps  int
+	certDeletes int
 }
 
 func (s *certOrderStorage) WriteOnDisk(certificate.CertificateData) error {
@@ -47,7 +49,8 @@ func (s *certOrderStorage) WriteOnDisk(certificate.CertificateData) error {
 	return nil
 }
 
-func (*certOrderStorage) DeleteFromDisk(certificate.CertificateData) error {
+func (s *certOrderStorage) DeleteFromDisk(certificate.CertificateData) error {
+	s.certDeletes++
 	return nil
 }
 
@@ -82,12 +85,11 @@ func newCertTestManager(t *testing.T, certStorage *certOrderStorage) (*AppManage
 	t.Helper()
 	client := &certOrderClient{storage: certStorage}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &AppManagerImpl{
-		client: client, process: &noReloadProcess{}, logger: logger,
-		certStorage: certStorage, reload: reload.NewRecorder(logger),
-		params:                      params.Params{StoreCertificateOnDisk: true},
-		frontendsPendingMapsRemoval: map[string]struct{}{},
-	}, client
+	manager := newTestManager(t, testManagerConfig{
+		client: client, logger: logger, certStorage: certStorage,
+		params: params.Params{StoreCertificateOnDisk: true},
+	})
+	return manager, client
 }
 
 func certOnlyDiffs() diffs.HaproxyConfDiffs {
@@ -129,9 +131,9 @@ func TestCertificateWriteFailureKeepsTheSetPending(t *testing.T) {
 func TestCrtListCreationForcesAReload(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	recorder := reload.NewRecorder(logger)
-	manager := &AppManagerImpl{
+	manager := newTestManager(t, testManagerConfig{
 		logger: logger, reload: recorder, params: params.Params{RuntimeUpdateHaproxy: true},
-	}
+	})
 
 	changes := certOnlyDiffs()
 	changes.Created.CrtLists["list"] = certificate.NewCrtListData(
@@ -153,6 +155,124 @@ func TestCertificateDeliveryHonoursTheFlags(t *testing.T) {
 	require.NoError(t, manager.applyCertificatesOnDisk(changes))
 	require.False(t, certStorage.wrote)
 
-	manager = &AppManagerImpl{params: params.Params{RuntimeUpdateHaproxy: false}}
+	manager = newTestManager(t, testManagerConfig{params: params.Params{RuntimeUpdateHaproxy: false}})
 	require.NoError(t, manager.applyCertificatesToRuntime(changes))
+}
+
+// `TestDeletedCertificateFilesRemovedOnlyAfterCommit` is the cert counterpart of
+// the maps ordering test: a refused commit must not remove files the committed
+// configuration still references.
+func TestDeletedCertificateFilesRemovedOnlyAfterCommit(t *testing.T) {
+	certStorage := &certOrderStorage{}
+	manager, client := newCertTestManager(t, certStorage)
+	changes := certOnlyDiffs()
+	changes.Deleted.Certs["cert.pem"] = certificate.NewCertificateData(
+		fileutils.FilePath{Dir: "/certs", FileName: "cert.pem"}, nil)
+
+	client.commitErr = errors.New("refused")
+	require.Error(t, manager.applyCfgUpdates(changes))
+	require.Zero(t, certStorage.certDeletes, "a refused commit must keep the certificate file")
+
+	client.commitErr = nil
+	require.NoError(t, manager.applyCfgUpdates(changes))
+	require.Equal(t, 1, certStorage.certDeletes)
+}
+
+type fakeCertRuntime struct {
+	certs    map[string]string
+	crtLists map[string][]string
+	failSet  bool
+}
+
+func newFakeCertRuntime() *fakeCertRuntime {
+	return &fakeCertRuntime{certs: map[string]string{}, crtLists: map[string][]string{}}
+}
+
+func (*fakeCertRuntime) NewCertEntry(string) error { return nil }
+
+func (f *fakeCertRuntime) SetCertEntry(name, content string) error {
+	if f.failSet {
+		return errors.New("set refused")
+	}
+	f.certs[name] = content
+	return nil
+}
+
+func (*fakeCertRuntime) CommitCertEntry(string) error { return nil }
+func (*fakeCertRuntime) AbortCertEntry(string) error  { return nil }
+func (f *fakeCertRuntime) DeleteCertEntry(name string) error {
+	delete(f.certs, name)
+	return nil
+}
+
+func (f *fakeCertRuntime) ShowCrtListEntries(name string) (models.SslCrtListEntries, error) {
+	entries := make(models.SslCrtListEntries, 0, len(f.crtLists[name]))
+	for _, file := range f.crtLists[name] {
+		entries = append(entries, &models.SslCrtListEntry{File: file})
+	}
+	return entries, nil
+}
+
+func (f *fakeCertRuntime) AddCrtListEntry(name string, entry models.SslCrtListEntry) error {
+	f.crtLists[name] = append(f.crtLists[name], entry.File)
+	return nil
+}
+
+func (f *fakeCertRuntime) DeleteCrtListEntry(name, certFile string, _ *int64) error {
+	kept := f.crtLists[name][:0]
+	for _, file := range f.crtLists[name] {
+		if file != certFile {
+			kept = append(kept, file)
+		}
+	}
+	f.crtLists[name] = kept
+	return nil
+}
+
+// A renewed certificate must reach the running process without waiting for an
+// unrelated reload: set, commit, no reload reason.
+func TestCertificateRenewalUpdatesTheRunningProcess(t *testing.T) {
+	manager, _ := newCertTestManager(t, &certOrderStorage{})
+	manager.params.RuntimeUpdateHaproxy = true
+	runtime := newFakeCertRuntime()
+	manager.certRuntime = runtime
+	changes := certOnlyDiffs()
+	changes.Updated.Certs["cert.pem"] = certificate.NewCertificateData(
+		fileutils.FilePath{Dir: "/certs", FileName: "cert.pem"}, []byte("new-pem"))
+
+	require.NoError(t, manager.applyCertificatesToRuntime(changes))
+	require.Equal(t, "new-pem", runtime.certs["/certs/cert.pem"])
+	require.False(t, manager.reload.NeedReload())
+}
+
+// A crt-list update is a diff against the running list: the entries already
+// present are kept, the added ones are added, the dropped ones are deleted.
+func TestCrtListUpdateDiffsAgainstTheRunningProcess(t *testing.T) {
+	manager, _ := newCertTestManager(t, &certOrderStorage{})
+	manager.params.RuntimeUpdateHaproxy = true
+	runtime := newFakeCertRuntime()
+	runtime.crtLists["/certs/list"] = []string{"/certs/a", "/certs/b"}
+	manager.certRuntime = runtime
+	changes := certOnlyDiffs()
+	changes.Updated.CrtLists["list"] = certificate.NewCrtListData(
+		fileutils.FilePath{Dir: "/certs", FileName: "list"}, []string{"/certs/b", "/certs/c"})
+
+	require.NoError(t, manager.applyCertificatesToRuntime(changes))
+	require.ElementsMatch(t, []string{"/certs/b", "/certs/c"}, runtime.crtLists["/certs/list"])
+}
+
+// A runtime certificate failure is recovered by the reload, and the error is
+// reported so the caller can log it.
+func TestCertificateRuntimeFailureForcesAReload(t *testing.T) {
+	manager, _ := newCertTestManager(t, &certOrderStorage{})
+	manager.params.RuntimeUpdateHaproxy = true
+	runtime := newFakeCertRuntime()
+	runtime.failSet = true
+	manager.certRuntime = runtime
+	changes := certOnlyDiffs()
+	changes.Updated.Certs["cert.pem"] = certificate.NewCertificateData(
+		fileutils.FilePath{Dir: "/certs", FileName: "cert.pem"}, []byte("new-pem"))
+
+	require.Error(t, manager.applyCertificatesToRuntime(changes))
+	require.True(t, manager.reload.NeedReload())
 }

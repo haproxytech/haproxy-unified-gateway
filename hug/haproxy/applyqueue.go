@@ -126,9 +126,11 @@ func merge(base, incoming diffs.HaproxyConfDiffs, applied appliedSections) diffs
 		incoming.Created.CrtLists, incoming.Updated.CrtLists, incoming.Deleted.CrtLists,
 	)
 
-	merged.MergeStrategies = incoming.MergeStrategies
-	if merged.MergeStrategies == (diffs.MergeStrategies{}) {
-		merged.MergeStrategies = base.MergeStrategies
+	// The two strategies are independent: taking the incoming pair wholesale
+	// would drop a strategy only the in-flight set carries.
+	merged.MergeStrategies = diffs.MergeStrategies{
+		Global:   firstNonEmpty(incoming.MergeStrategies.Global, base.MergeStrategies.Global),
+		Defaults: firstNonEmpty(incoming.MergeStrategies.Defaults, base.MergeStrategies.Defaults),
 	}
 	merged.ReloadNeed = base.ReloadNeed || incoming.ReloadNeed
 	merged.VirtualListenerNamesWithFrontendPolicy = unionStrings(
@@ -264,7 +266,7 @@ func latestGenerations(
 // applyLoop owns the recovery of the applier: at most one set is being applied
 // and at most one is waiting, so a burst of cycles during a long remote apply
 // cannot grow without bound. A set that keeps failing on an unchanged input is
-// suspended for a bounded interval; a changed input resumes it immediately.
+// suspended for a bounded interval; a new set resumes it immediately.
 type applyLoop struct {
 	applied        appliedSections
 	suspendedUntil time.Time
@@ -280,9 +282,9 @@ type applyLoop struct {
 	// beforeAttempt runs before every attempt; the applier resets its reload
 	// recorder here so a reason from a failed attempt cannot leak into the next.
 	beforeAttempt func()
-	// afterIdle runs on the worker when the queue is empty and the loop wakes
-	// without a set (the pending-removal timer). Keeping this work on the worker
-	// serialises it with every apply and reload.
+	// afterIdle runs on the worker after every wake that finds it idle; the
+	// pending-removal timer is its no-set producer. Keeping this work on the
+	// worker serialises it with every apply and reload.
 	afterIdle   func()
 	fingerprint string
 
@@ -320,9 +322,7 @@ func (l *applyLoop) enqueue(d diffs.HaproxyConfDiffs) {
 	case l.suspendedLocked():
 		merged := merge(*l.inFlight, d, l.applied)
 		l.inFlight = &merged
-		l.attempts = 0
-		l.fingerprint = ""
-		l.suspendedUntil = time.Time{}
+		l.resetBudgetLocked()
 	default:
 		if l.pending == nil {
 			l.pending = &d
@@ -349,6 +349,13 @@ func (l *applyLoop) idle() bool {
 	return l.inFlight == nil && l.pending == nil
 }
 
+// resetBudgetLocked forgets the retry budget and any suspension deadline.
+func (l *applyLoop) resetBudgetLocked() {
+	l.attempts = 0
+	l.fingerprint = ""
+	l.suspendedUntil = time.Time{}
+}
+
 // mergePendingLocked folds a set that arrived while the in-flight one was
 // failing into the attempt and gives it a fresh budget. Without this, a
 // correction that lands inside the retry window waits behind a set that will
@@ -360,9 +367,7 @@ func (l *applyLoop) mergePendingLocked() bool {
 	merged := merge(*l.inFlight, *l.pending, l.applied)
 	l.inFlight = &merged
 	l.pending = nil
-	l.attempts = 0
-	l.fingerprint = ""
-	l.suspendedUntil = time.Time{}
+	l.resetBudgetLocked()
 	return true
 }
 
@@ -398,7 +403,7 @@ func (l *applyLoop) run(ctx context.Context) {
 			continue
 		}
 		if l.suspendedLocked() {
-			wait := time.Until(l.suspendedUntil)
+			wait := l.suspendedUntil.Sub(l.now())
 			if wait > 0 {
 				l.mu.Unlock()
 				if !l.wait(ctx, wait) {
@@ -409,8 +414,7 @@ func (l *applyLoop) run(ctx context.Context) {
 			// The retry interval elapsed: try once more, folding in any set that
 			// arrived meanwhile (a correction is input the failed attempt missed).
 			if !l.mergePendingLocked() {
-				l.attempts = 0
-				l.suspendedUntil = time.Time{}
+				l.resetBudgetLocked()
 			}
 		}
 		set := *l.inFlight
@@ -427,9 +431,7 @@ func (l *applyLoop) run(ctx context.Context) {
 			l.applied.commit(set)
 			l.inFlight = l.pending
 			l.pending = nil
-			l.attempts = 0
-			l.fingerprint = ""
-			l.suspendedUntil = time.Time{}
+			l.resetBudgetLocked()
 			l.mu.Unlock()
 			continue
 		}
@@ -468,6 +470,13 @@ func (l *applyLoop) wakeUp() {
 	case l.wake <- struct{}{}:
 	default:
 	}
+}
+
+func firstNonEmpty(value, fallback string) string {
+	if value != "" {
+		return value
+	}
+	return fallback
 }
 
 // wait blocks until the delay elapses, a set is enqueued, or the context ends.
