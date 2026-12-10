@@ -48,6 +48,7 @@ type AppManagerImpl struct {
 	process      process.Process
 	ctx          context.Context
 	mapsStorage  storage.MapsStorage
+	certStorage  storage.CertificateStorage
 	reload       reload.Recorder
 	wg           *sync.WaitGroup
 	logger       *slog.Logger
@@ -61,6 +62,9 @@ type AppManagerImpl struct {
 	frontendsPendingMapsRemoval map[string]struct{}
 	params                      params.Params
 	submissionID                atomic.Uint64
+	// certMu serialises certificate runtime transactions: HAProxy accepts one at
+	// a time.
+	certMu sync.Mutex
 }
 
 var _ AppManager = &AppManagerImpl{}
@@ -74,6 +78,7 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup,
 	param params.Params,
 	logger *slog.Logger,
 	mapsStorage storage.MapsStorage,
+	certStorage storage.CertificateStorage,
 ) (AppManager, error) {
 	mylogger := logger.With(logging.LogAttrCategory(logging.LogCategoryApp))
 
@@ -89,6 +94,7 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup,
 		haproxyCfgCh:                cfgCh,
 		resultsCh:                   resultsCh,
 		mapsStorage:                 mapsStorage,
+		certStorage:                 certStorage,
 		reload:                      haproxyClient.Recorder(),
 		frontendsPendingMapsRemoval: map[string]struct{}{},
 	}
@@ -200,6 +206,13 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 		)
 		return err
 	}
+	if err = h.applyCertificatesOnDisk(haproxyCfgDiffs); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelError, "failed to write the certificate files",
+			logging.LogAttrError(err),
+		)
+		return err
+	}
 
 	// -----------------
 	// Start transaction
@@ -247,6 +260,21 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	h.cancelPendingMapsRemovalOfDeclaredFrontends(haproxyCfgDiffs)
 	maps.Copy(h.frontendsPendingMapsRemoval, deletedFrontends)
 	h.removePendingMapsDirectoriesFromFrontends()
+
+	// The commit no longer declares these files: remove them now. A failure only
+	// leaves an unreferenced file behind, which the startup sweep collects.
+	if err = h.deleteCertificatesOnDisk(haproxyCfgDiffs); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelWarn, "certificate file removal incomplete",
+			logging.LogAttrError(err),
+		)
+	}
+	if err = h.applyCertificatesToRuntime(haproxyCfgDiffs); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelWarn, "certificate runtime update incomplete",
+			logging.LogAttrError(err),
+		)
+	}
 
 	// Push the map entries now that the configuration is committed. The file on
 	// disk is the source of truth: a failed push only forces the reload below.
