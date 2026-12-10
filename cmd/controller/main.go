@@ -150,8 +150,17 @@ func startHaproxyAppManager(
 	p := process.New(params, haproxyClient, gateconfig.Logger)
 	p.SetAPI(haproxyClient)
 
-	appManager, err := haproxymgr.NewAppManager(ctx, wg, gateconfig.TransferHaproxyConfChannel, applyResultsCh,
-		gateconfig.InitialStructuredHaproxyConf, haproxyClient, p, params, gateconfig.Logger, mapsStorage, certificateStorage)
+	appManager, err := haproxymgr.NewAppManager(ctx, wg, haproxymgr.AppManagerConfig{
+		HaproxyCfgCh:       gateconfig.TransferHaproxyConfChannel,
+		ResultsCh:          applyResultsCh,
+		Initial:            gateconfig.InitialStructuredHaproxyConf,
+		HaproxyClient:      haproxyClient,
+		Process:            p,
+		Params:             params,
+		Logger:             gateconfig.Logger,
+		MapsStorage:        mapsStorage,
+		CertificateStorage: certificateStorage,
+	})
 	if err != nil {
 		return nil, err
 	}
