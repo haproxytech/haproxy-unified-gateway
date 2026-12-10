@@ -52,8 +52,10 @@ type AppManagerImpl struct {
 	mapsStorage storage.MapsStorage
 	certStorage storage.CertificateStorage
 	reload      reload.Recorder
-	// serverRuntimeOverride lets a test provide the runtime client.
+	// serverRuntimeOverride and mapRuntimeOverride let a test provide the
+	// runtime client.
 	serverRuntimeOverride serverRuntimeOps
+	mapRuntimeOverride    mapRuntimeOps
 	wg                    *sync.WaitGroup
 	logger                *slog.Logger
 	haproxyCfgCh          chan diffs.HaproxyConfDiffs
