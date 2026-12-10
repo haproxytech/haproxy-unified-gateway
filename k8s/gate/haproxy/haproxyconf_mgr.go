@@ -18,7 +18,6 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
@@ -46,8 +45,6 @@ type HaproxyConfMgrImpl struct {
 	// backendsImpactedInCycle are all the upserted/deleted backends in the refresh cycle
 	backendsImpactedInCycle BackendsImpactedInCycle
 	metadataManager         metadata.Manager
-	// haproxyClient is set if HaproxyConfMgrParams.UpdateHaproxyThroughRuntime is true
-	haproxyClient api.HAProxyClient
 	k8sClient     client.Client
 	// Backend owners
 	backendOwners   BackendReferencedBy // map[backendName] -> map[ownerType] -> map[ownerName] -> struct{}
@@ -73,7 +70,7 @@ type FirstSync struct {
 }
 
 func NewHaproxyConfMgr(logger *slog.Logger, controllerStore *tree.ControllerStore, startupStructured structured.Structured,
-	params HaproxyConfMgrParams, haproxyClient api.HAProxyClient, k8sClient client.Client,
+	params HaproxyConfMgrParams, k8sClient client.Client,
 ) HaproxyConfMgr {
 	impl := HaproxyConfMgrImpl{
 		controllerStore: controllerStore,
@@ -94,7 +91,6 @@ func NewHaproxyConfMgr(logger *slog.Logger, controllerStore *tree.ControllerStor
 			Unreferenced: make(map[string]struct{}),
 		},
 		metadataManager: metadata.NewManager(params.extractGVK, controllerStore, params.LinkID),
-		haproxyClient:   haproxyClient,
 		k8sClient:       k8sClient,
 		mu:              &sync.Mutex{},
 	}

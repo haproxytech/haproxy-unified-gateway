@@ -165,7 +165,6 @@ func startHaproxyAppManager(
 		return nil, err
 	}
 
-	cntlr.HaproxyClient = haproxyClient
 	appManager.Run()
 
 	return appManager, nil
