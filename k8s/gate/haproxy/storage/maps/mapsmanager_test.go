@@ -712,6 +712,23 @@ func TestMapFileState_WriteOnDiskIfChanged_SkipsUnsafeKeys(t *testing.T) {
 	assert.Len(t, entries, 1)
 }
 
+// A delivered file whose content on disk disagrees with the desired state is
+// rewritten even without a pending diff. A frontend re-created after its maps
+// directory removal raced a newer set would otherwise keep the previous
+// frontend's entries -- a set that removes a path prefix leaves a stale prefix
+// match behind.
+func TestWriteOnDiskConvergesAStaleFileWithoutADiff(t *testing.T) {
+	state := NewMapFileState(t.TempDir(), "stale.map", slog.New(slog.DiscardHandler))
+	require.NoError(t, os.WriteFile(state.Path.FullPath(), []byte("old.example/api/ be_old\n"), 0o644))
+
+	// No entry and no diff: the desired file is empty.
+	require.NoError(t, state.WriteOnDiskIfChanged())
+
+	content, err := os.ReadFile(state.Path.FullPath())
+	require.NoError(t, err)
+	require.Empty(t, string(content))
+}
+
 // A snapshot sent to the applier must not alias the state Gate keeps writing:
 // the next cycle would otherwise mutate the diff a retry is still holding.
 func TestMapFileStateCloneIsIndependent(t *testing.T) {

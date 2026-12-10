@@ -3,8 +3,10 @@ package haproxy
 import (
 	"io"
 	"log/slog"
+	"path/filepath"
 	"testing"
 
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/stretchr/testify/require"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -260,6 +262,36 @@ func TestResolveEntryLazyInit(t *testing.T) {
 	}
 }
 
+// A set that creates or updates a frontend must deliver every map file the
+// configuration loads for it, including the empty placeholders no route
+// touched. A frontend re-created after an earlier set removed it cannot rely on
+// its files still being on disk, and the commit refuses a missing pattern file.
+func TestMapSnapshotsCoverEveryFileOfACreatedFrontend(t *testing.T) {
+	mgr := newTestHaproxyConfMgr(t)
+	mgr.params.StoreMapsOnDisk = true
+	const frontendName = "hug_http_8080"
+	mgr.configuration.diffs.Created.Frontends[frontendName] = testFrontend(frontendName)
+
+	snapshots := mgr.firstSync.routeManager.buildMapSnapshots()
+
+	names := make([]string, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		require.Equal(t, frontendName, filepath.Base(snapshot.Path.Dir),
+			"every snapshot belongs to the frontend the set declares")
+		names = append(names, snapshot.Path.FileName)
+	}
+	expected := make([]string, 0, len(storage.MapFilesTypes))
+	for _, mapType := range storage.MapFilesTypes {
+		expected = append(expected, mapType+".map")
+	}
+	require.ElementsMatch(t, expected, names,
+		"every map file the configuration references is delivered for a created frontend")
+
+	mgr.params.StoreMapsOnDisk = false
+	require.Empty(t, mgr.firstSync.routeManager.buildMapSnapshots(),
+		"a runtime-only deployment gets no file snapshots")
+}
+
 // A missing map file must be sent to the applier so it can create the empty
 // placeholder the configuration references -- unless maps are not stored on
 // disk at all, in which case only changes are delivered.
@@ -267,6 +299,6 @@ func TestMapFileNeedsDeliveryHonoursStoreMapsOnDisk(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	state := maps.NewMapFileState(t.TempDir(), "missing.map", logger)
 
-	require.True(t, mapFileNeedsDelivery(state, true), "the file is absent and the configuration references it")
-	require.False(t, mapFileNeedsDelivery(state, false), "no file is written in runtime-only mode")
+	require.True(t, mapFileNeedsDelivery(state, true, slog.New(slog.DiscardHandler)), "the file is absent and the configuration references it")
+	require.False(t, mapFileNeedsDelivery(state, false, slog.New(slog.DiscardHandler)), "no file is written in runtime-only mode")
 }
