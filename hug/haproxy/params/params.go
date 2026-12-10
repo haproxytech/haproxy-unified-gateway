@@ -24,7 +24,9 @@ type Params struct {
 	// updates through the runtime socket instead of relying on the reload alone.
 	RuntimeUpdateHaproxy bool
 	// StoreMapsOnDisk lets the applier write map files. When off, the maps are
-	// expected to reach HAProxy through the runtime socket alone.
+	// expected to reach HAProxy through the runtime socket alone; a reload then
+	// loses them, so this must be combined with RuntimeUpdateHaproxy=false (or a
+	// process that never reloads).
 	StoreMapsOnDisk bool
 	// StoreCertificateOnDisk does the same for certificate and crt-list files.
 	StoreCertificateOnDisk bool

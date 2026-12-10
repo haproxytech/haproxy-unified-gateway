@@ -27,6 +27,19 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 )
 
+// certRuntimeOps is the slice of the runtime client the certificate commands
+// need. The real client satisfies it; a test provides a fake.
+type certRuntimeOps interface {
+	NewCertEntry(name string) error
+	SetCertEntry(name, content string) error
+	CommitCertEntry(name string) error
+	AbortCertEntry(name string) error
+	DeleteCertEntry(name string) error
+	ShowCrtListEntries(crtList string) (models.SslCrtListEntries, error)
+	AddCrtListEntry(crtList string, entry models.SslCrtListEntry) error
+	DeleteCrtListEntry(crtList, certFile string, lineNumber *int64) error
+}
+
 // applyCertificatesOnDisk writes the certificates and crt-lists this set creates
 // or updates. It runs before the commit: a committed configuration must never
 // reference a file that is absent.
@@ -127,12 +140,7 @@ func (h *AppManagerImpl) applyCertificatesToRuntime(d diffs.HaproxyConfDiffs) er
 		metrics.CertRuntimeOperations.WithLabelValues("delete", "ok").Inc()
 	}
 
-	if err := errs.Result(); err != nil {
-		h.logger.LogAttrs(context.Background(), slog.LevelWarn,
-			"certificate runtime updates incomplete, the reload applies the files",
-			logging.LogAttrError(err))
-	}
-	return nil
+	return errs.Result()
 }
 
 func crtListNames(crtLists map[string]certificate.CrtListData) string {
@@ -148,7 +156,7 @@ func (h *AppManagerImpl) runtimeCreateCert(cert certificate.CertificateData) err
 	h.certMu.Lock()
 	defer h.certMu.Unlock()
 
-	runtimeClient := h.client.RuntimeClient()
+	runtimeClient := h.certRuntime
 	certName := cert.Path.FullPath()
 
 	if err := runtimeClient.NewCertEntry(certName); err != nil {
@@ -176,7 +184,7 @@ func (h *AppManagerImpl) runtimeUpdateCert(cert certificate.CertificateData) err
 	h.certMu.Lock()
 	defer h.certMu.Unlock()
 
-	runtimeClient := h.client.RuntimeClient()
+	runtimeClient := h.certRuntime
 	certName := cert.Path.FullPath()
 
 	if err := runtimeClient.SetCertEntry(certName, string(cert.Data)); err != nil {
@@ -212,7 +220,7 @@ func (h *AppManagerImpl) runtimeUpdateCrtList(crtList certificate.CrtListData) e
 	h.certMu.Lock()
 	defer h.certMu.Unlock()
 
-	runtimeClient := h.client.RuntimeClient()
+	runtimeClient := h.certRuntime
 	crtListEntries, err := runtimeClient.ShowCrtListEntries(crtList.Path.FullPath())
 	if err != nil {
 		return err

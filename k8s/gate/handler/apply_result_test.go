@@ -29,6 +29,7 @@ func (*recordingConfMgr) GetDiffs() diffs.HaproxyConfDiffs {
 type countingStatusUpdater struct {
 	policyPreparations int
 	published          int
+	feedback           diffs.HaproxyConfResult
 }
 
 func (*countingStatusUpdater) Start(context.Context) {}
@@ -49,9 +50,10 @@ func (s *countingStatusUpdater) UpdateStatus(context.Context, status.PreparedSta
 	s.published++
 }
 
-func (*countingStatusUpdater) PrepareFeedbackStatusUpdate(context.Context, diffs.HaproxyConfResult,
-	map[types.NamespacedName]*tree.Gateway, map[types.NamespacedName]*tree.ListenerSet,
+func (s *countingStatusUpdater) PrepareFeedbackStatusUpdate(_ context.Context, result diffs.HaproxyConfResult,
+	_ map[types.NamespacedName]*tree.Gateway, _ map[types.NamespacedName]*tree.ListenerSet,
 ) status.PreparedStatusUpdates {
+	s.feedback = result
 	return nil
 }
 
@@ -113,7 +115,7 @@ func TestCollectorQueuesResultsAndSignalsTheLoop(t *testing.T) {
 	defer cancel()
 	go handler.collectApplyResults(ctx)
 
-	results <- diffs.HaproxyConfResult{SubmissionID: 7}
+	results <- diffs.HaproxyConfResult{AttemptID: 7}
 
 	select {
 	case <-handler.ResultsReady():
@@ -121,7 +123,7 @@ func TestCollectorQueuesResultsAndSignalsTheLoop(t *testing.T) {
 		t.Fatal("the collector never signalled the event loop")
 	}
 	require.Len(t, handler.pendingResults, 1)
-	require.Equal(t, uint64(7), handler.pendingResults[0].SubmissionID)
+	require.Equal(t, uint64(7), handler.pendingResults[0].AttemptID)
 }
 
 // Several results drained together must produce one status dispatch, not one per
@@ -149,4 +151,10 @@ func TestApplyResultsAreMergedIntoOneStatusDispatch(t *testing.T) {
 
 	require.Equal(t, 1, updater.policyPreparations, "the whole drain prepares the policy status once")
 	require.Equal(t, 2, updater.published, "one policy batch and one feedback batch for the drain")
+	require.Len(t, updater.feedback.ObservedGenerationsByOwner, 2,
+		"the feedback dispatch carries the union of the drained owners")
+	require.Contains(t, updater.feedback.ObservedGenerationsByOwner,
+		tree.ObservedOwner{Kind: tree.OwnerKindGateway, Key: types.NamespacedName{Namespace: "a", Name: "g1"}})
+	require.Contains(t, updater.feedback.ObservedGenerationsByOwner,
+		tree.ObservedOwner{Kind: tree.OwnerKindGateway, Key: types.NamespacedName{Namespace: "a", Name: "g2"}})
 }

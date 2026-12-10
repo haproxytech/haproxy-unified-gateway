@@ -55,8 +55,8 @@ type HaproxyConfResult struct {
 	// selected them. A reload-only retry carries every policy-configured
 	// VirtualListener, because the reload re-checks the whole configuration.
 	VirtualListenerNamesWithFrontendPolicy []string
-	// SubmissionID identifies the attempt in logs and metrics only.
-	SubmissionID uint64
+	// AttemptID identifies the attempt in logs only.
+	AttemptID uint64
 }
 
 type HaproxyConfDiffs struct {
@@ -76,7 +76,8 @@ type HaproxyConfDiffs struct {
 	ReloadNeed                             bool
 }
 
-// IsConfigEmpty returns true if the HaproxyConfDiffs (excluding the cert and certList) is empty.
+// IsConfigEmpty returns true when the set carries nothing: no structured
+// section (certs and crt-lists included) and no map snapshot.
 func (c HaproxyConfDiffs) IsConfigEmpty() bool {
 	return len(c.Maps) == 0 &&
 		c.Created.IsConfigEmpty() && c.Updated.IsConfigEmpty() && c.Deleted.IsConfigEmpty()
@@ -99,8 +100,9 @@ func (c HaproxyConfDiffs) ObservedGenerationsByOwner() ObservedGenerationsByOwne
 // ResourceFingerprint identifies the resources a diff set is built from, with
 // the generation each was read at. It answers "is this the same input?" for a
 // replay budget: an input that changed (a resource added, removed or edited) gets
-// a fresh budget, while an unchanged one is replayed a bounded number of times
-// and then dropped.
+// a fresh budget, while an unchanged one is suspended after a bounded number of
+// attempts and retried once a minute until the input changes or the environment
+// is repaired.
 //
 // It covers every section of the set, whatever the direction of the diff --
 // created, updated or deleted -- because all of them carry the metadata that names
@@ -137,8 +139,8 @@ func (c HaproxyConfDiffs) ResourceFingerprint() string {
 	// changes when their CR is edited, so it must be part of the fingerprint. A fix
 	// to a Defaults CR has to resume a suspended replay, and it is the typical cause
 	// of a configuration HAProxy refuses. Only the created and updated directions
-	// contribute: a deleted Global or Defaults carries no content, a key being all
-	// its removal needs.
+	// contribute: a deletion shows up as the merged set no longer carrying the
+	// section, not as an entry of its own.
 	for _, globalsOfOneDirection := range []map[string]*models.Global{
 		c.Created.Globals, c.Updated.Globals,
 	} {

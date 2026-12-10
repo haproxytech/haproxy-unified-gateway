@@ -47,15 +47,6 @@ type serverRuntimeOps interface {
 	EnableServer(backend, server string) error
 }
 
-// serverRuntime returns the client the reconciler talks to, or the injected one
-// in a test.
-func (h *AppManagerImpl) serverRuntime() serverRuntimeOps {
-	if h.serverRuntimeOverride != nil {
-		return h.serverRuntimeOverride
-	}
-	return h.client.RuntimeClient()
-}
-
 // pendingServerRemoval is a server the running process still holds although the
 // committed configuration no longer declares it: its deletion was refused while
 // connections drain. It is retried without replaying the configuration.
@@ -174,6 +165,9 @@ func (h *AppManagerImpl) retireServer(backendName, serverName string, state runt
 			return err
 		}
 		h.deferServerRemoval(backendName, serverName)
+		h.logger.LogAttrs(context.Background(), slog.LevelInfo,
+			"server removal deferred until connections drain",
+			logging.LogAttrBackendName(backendName), logging.LogAttrServerName(serverName))
 		return nil
 	}
 	return err
@@ -243,9 +237,13 @@ func (h *AppManagerImpl) retryPendingServerRemovals(ctx context.Context) bool {
 			continue
 		}
 		if err := h.retireServer(removal.Backend, removal.Server, states[removal.Server]); err != nil {
-			if _, ok := errors.AsType[*runtimeCommandError](err); ok {
-				h.reload.SetReload("runtime server removal retry failed")
-			}
+			// Every failure forces the reload: the pending queue is the only
+			// carrier of this deletion, so silence would leave the server serving.
+			h.reload.SetReload("runtime server removal retry failed")
+			h.logger.LogAttrs(ctx, slog.LevelWarn, "pending server removal retry failed",
+				logging.LogAttrBackendName(removal.Backend),
+				logging.LogAttrServerName(removal.Server),
+				logging.LogAttrError(err))
 			continue
 		}
 	}
@@ -276,8 +274,8 @@ type runtimeCommandError struct {
 }
 
 // serverStateError is a logical failure: the removed server is still serving,
-// or maintenance could not be confirmed. It must replay the set, unlike a
-// transport failure, which the reload repairs.
+// or maintenance could not be confirmed. Both this and a transport failure force
+// the reload; the state error is additionally reported in the result.
 type serverStateError struct{ err error }
 
 func (e *serverStateError) Error() string { return e.err.Error() }
@@ -290,7 +288,7 @@ func (e *runtimeCommandError) Error() string {
 func rawRuntimeError(result string) error {
 	for rawLine := range strings.SplitSeq(result, "\n") {
 		line := strings.TrimSpace(rawLine)
-		if len(line) >= 4 {
+		if len(line) > 4 {
 			switch line[:4] {
 			case "[3]:", "[2]:", "[1]:", "[0]:":
 				return &runtimeCommandError{message: strings.TrimSpace(line[4:])}
@@ -343,7 +341,7 @@ func (h *AppManagerImpl) executeRuntimeCommand(command string) (string, error) {
 	if strings.ContainsAny(command, "\r\n") {
 		return "", errors.New("invalid newline in runtime command")
 	}
-	result, err := h.serverRuntime().ExecuteRaw(strings.TrimRight(command, ";") + runtimeCompletionCommand)
+	result, err := h.serverRuntime.ExecuteRaw(strings.TrimRight(command, ";") + runtimeCompletionCommand)
 	if err != nil {
 		return "", err
 	}
@@ -545,7 +543,7 @@ func (h *AppManagerImpl) runtimeCreateServer(
 		command.WriteString(serializeDefaultServerOptions(mergedDefaultServer))
 	}
 
-	runtimeClient := h.serverRuntime()
+	runtimeClient := h.serverRuntime
 	if err := runtimeClient.AddServer(backendName, server.Name, command.String()); err != nil {
 		return err
 	}

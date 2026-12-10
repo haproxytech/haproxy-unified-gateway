@@ -157,6 +157,9 @@ type fakeServerRuntime struct {
 	ignoreMaint  bool
 	adds         []string
 	commands     []string
+	healthOn     []string
+	agentOn      []string
+	enabled      []string
 }
 
 func newFakeServerRuntime() *fakeServerRuntime {
@@ -238,9 +241,26 @@ func (f *fakeServerRuntime) AddServer(backend, server, command string) error {
 	return nil
 }
 
-func (*fakeServerRuntime) EnableServerHealth(string, string) error { return nil }
-func (*fakeServerRuntime) EnableAgentCheck(string, string) error   { return nil }
-func (*fakeServerRuntime) EnableServer(string, string) error       { return nil }
+func (f *fakeServerRuntime) EnableServerHealth(backend, server string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.healthOn = append(f.healthOn, backend+"/"+server)
+	return nil
+}
+
+func (f *fakeServerRuntime) EnableAgentCheck(backend, server string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.agentOn = append(f.agentOn, backend+"/"+server)
+	return nil
+}
+
+func (f *fakeServerRuntime) EnableServer(backend, server string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.enabled = append(f.enabled, backend+"/"+server)
+	return nil
+}
 
 func splitRuntimeTarget(target string) (backend, server string) {
 	parts := strings.SplitN(target, "/", 2)
@@ -280,11 +300,10 @@ func newServerTestManager(t *testing.T, runtime *fakeServerRuntime) (*AppManager
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	recorder := reload.NewRecorder(logger)
-	manager := &AppManagerImpl{
-		client: &fakeDefaultsClient{}, process: &noReloadProcess{}, logger: logger,
-		reload: recorder, params: params.Params{RuntimeUpdateHaproxy: true},
-		serverRuntimeOverride: runtime, pendingServerRemovals: map[string]map[string]struct{}{},
-	}
+	manager := newTestManager(t, testManagerConfig{
+		client: &fakeDefaultsClient{}, logger: logger, reload: recorder,
+		params: params.Params{RuntimeUpdateHaproxy: true}, serverRuntime: runtime,
+	})
 	return manager, recorder
 }
 
@@ -318,6 +337,43 @@ func TestApplyServersReconcilesAgainstTheRunningProcess(t *testing.T) {
 	require.Contains(t, runtime.servers["be"], "b")
 }
 
+// The runtime server push stays behind its flag: a deployment that relies on
+// the reload alone must not touch the socket, even when a set changed.
+func TestApplyServersHonoursTheRuntimeFlag(t *testing.T) {
+	runtime := newFakeServerRuntime()
+	runtime.put("be", "a", "10.0.0.1", 80, "ready")
+	manager := newTestManager(t, testManagerConfig{
+		params: params.Params{RuntimeUpdateHaproxy: false}, serverRuntime: runtime,
+	})
+
+	require.NoError(t, manager.applyServers(t.Context(), serverSet("be", map[string]models.Server{
+		"b": server("b", "10.0.0.2", 80),
+	}), &models.Defaults{}))
+	require.Empty(t, runtime.commands, "no runtime command runs when runtime updates are off")
+}
+
+// A server added at runtime must get the checks its backend declares: the
+// health and agent checks of a default-server are enabled separately from the
+// add, and skipping them leaves the server out of rotation.
+func TestApplyServersEnablesTheChecksOfACreatedServer(t *testing.T) {
+	runtime := newFakeServerRuntime()
+	manager, _ := newServerTestManager(t, runtime)
+	d := diffs.HaproxyConfDiffs{
+		Created: structured.NewStructuredConf(), Updated: structured.NewStructuredConf(),
+		Deleted: structured.NewStructuredConf(),
+	}
+	d.Updated.Backends["be"] = &models.Backend{
+		Name:          "be",
+		Servers:       map[string]models.Server{"a": server("a", "10.0.0.1", 80)},
+		DefaultServer: &models.DefaultServer{Check: "enabled", AgentCheck: "enabled"},
+	}
+
+	require.NoError(t, manager.applyServers(t.Context(), d, &models.Defaults{}))
+	require.Equal(t, []string{"be/a"}, runtime.healthOn)
+	require.Equal(t, []string{"be/a"}, runtime.agentOn)
+	require.Equal(t, []string{"be/a"}, runtime.enabled)
+}
+
 // A deletion refused while the server drains is not an apply failure: the
 // commit is correct. It is retried without replaying the configuration.
 func TestApplyServersDefersADrainingRemoval(t *testing.T) {
@@ -349,7 +405,7 @@ func TestApplyServersForcesAReloadWhenTheSocketIsUnreachable(t *testing.T) {
 }
 
 // A server that stays READY after the maintenance command may still serve
-// traffic: this is a real failure and replays the set.
+// traffic: this is a real failure, and the attempt reloads.
 func TestApplyServersFailsWhenMaintenanceCannotBeConfirmed(t *testing.T) {
 	runtime := newFakeServerRuntime()
 	runtime.put("be", "c", "10.0.0.3", 80, "ready")
@@ -360,3 +416,33 @@ func TestApplyServersFailsWhenMaintenanceCannotBeConfirmed(t *testing.T) {
 }
 
 var _ = context.Background
+
+// A retry of a deferred removal that still cannot progress — maintenance not
+// confirmed, or a transport error — must force the reload: the pending queue is
+// the only carrier of that deletion, so silence means the server serves forever.
+func TestPendingServerRemovalRetryFailureForcesAReload(t *testing.T) {
+	runtime := newFakeServerRuntime()
+	runtime.put("be", "c", "10.0.0.3", 80, "ready")
+	runtime.ignoreMaint = true
+	manager, recorder := newServerTestManager(t, runtime)
+	manager.pendingServerRemovals = map[string]map[string]struct{}{"be": {"c": {}}}
+
+	require.True(t, manager.retryPendingServerRemovals(t.Context()))
+	require.True(t, recorder.NeedReload(),
+		"a pending removal that cannot progress must force the reload")
+}
+
+// An existing server whose endpoint address changes (pod restart, node drain)
+// must be updated in the running process, not left pointing at the old IP.
+func TestApplyServersUpdatesAChangedAddress(t *testing.T) {
+	runtime := newFakeServerRuntime()
+	runtime.put("be", "a", "10.0.0.9", 80, "ready")
+	manager, _ := newServerTestManager(t, runtime)
+
+	require.NoError(t, manager.applyServers(t.Context(), serverSet("be", map[string]models.Server{
+		"a": server("a", "10.0.0.1", 8080),
+	}), &models.Defaults{}))
+
+	require.Equal(t, "10.0.0.1", runtime.servers["be"]["a"].address)
+	require.Equal(t, 8080, runtime.servers["be"]["a"].port)
+}
