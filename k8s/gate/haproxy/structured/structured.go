@@ -61,7 +61,7 @@ func NewStructuredConf() Structured {
 	}
 }
 
-// IsConfigEmpty returns true if the Structured configuration (excluding the cert and certList) is empty.
+// IsConfigEmpty returns true when no section is present, certs and crt-lists included.
 func (c Structured) IsConfigEmpty() bool {
 	return len(c.Frontends) == 0 && len(c.Backends) == 0 && len(c.Globals) == 0 &&
 		len(c.Defaults) == 0 && len(c.Certs) == 0 && len(c.CrtLists) == 0

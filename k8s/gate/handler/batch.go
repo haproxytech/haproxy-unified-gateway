@@ -218,8 +218,9 @@ func (h *eventHandlerImpl) collectApplyResults(ctx context.Context) {
 }
 
 // drainApplyResults applies every result already queued, in arrival order, and
-// dispatches one status batch for the whole drain. It never waits: a result that
-// arrives later is picked up by the next batch.
+// dispatches one status update per kind (policy status, feedback) for the whole
+// drain. It never waits: a result that arrives later is picked up by the next
+// batch.
 //
 // Applying each result to the tree in order keeps the latest outcome per owner
 // and preserves owners only an older result named. Dispatching once matters to
@@ -339,6 +340,8 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 			select {
 			case h.config.TransferHaproxyConfChannel <- haproxyConfDiffs:
 			case <-ctx.Done():
+				h.logger.LogAttrs(context.Background(), slog.LevelInfo,
+					"shutting down, discarding the computed diff set")
 				return
 			}
 			metrics.ConfigTransferDuration.Observe(time.Since(transferStart).Seconds())

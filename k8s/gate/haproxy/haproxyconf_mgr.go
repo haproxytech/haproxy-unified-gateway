@@ -18,7 +18,6 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
@@ -166,8 +165,6 @@ func (b *HaproxyConfMgrImpl) ComputeDiffs(ctx context.Context) error {
 		logger.LogAttrs(context.Background(), slog.LevelInfo, "Error processing routes",
 			logging.LogAttrError(err))
 	}
-
-	b.configuration.diffs.ReloadNeed = reload.Instance().NeedReload()
 
 	// Perform the needed cleanup after the first sync
 	// Remove frontends and backends that were present at startup but not anymore in the cluster
