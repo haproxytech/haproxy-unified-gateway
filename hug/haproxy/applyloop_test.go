@@ -222,3 +222,76 @@ func TestApplyLoopResetsTheRecorderForEachAttempt(t *testing.T) {
 		t.Fatal("the loop never retried")
 	}
 }
+
+// A correction that arrives while the failing set is still within its retry
+// budget must be tried before the set is suspended: otherwise a quiet cluster
+// waits a minute (or forever) for a fix that is already in the queue.
+func TestApplyLoopMergesACorrectionThatArrivesBeforeSuspension(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	attempts := make(chan struct{}, 32)
+	results := make(chan error, 32)
+	loop := newApplyLoop(appliedSections{}, func(_ context.Context, d diffs.HaproxyConfDiffs) error {
+		attempts <- struct{}{}
+		if fe := d.Created.Frontends["a"]; fe != nil && fe.Mode == "ok" {
+			return nil
+		}
+		return errors.New("refused")
+	}, func(_ diffs.HaproxyConfDiffs, err error) { results <- err }, time.Now)
+	loop.retryDelay = func(int) time.Duration { return time.Millisecond }
+	loop.suspendAfter = 3
+	loop.retryInterval = time.Hour
+
+	go loop.run(ctx)
+	loop.enqueue(frontendDiff("created", "a", "bad"))
+
+	select {
+	case <-attempts:
+	case <-time.After(time.Second):
+		t.Fatal("the loop never attempted the set")
+	}
+
+	// The correction arrives before the third failure.
+	loop.enqueue(frontendDiff("created", "a", "ok"))
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case err := <-results:
+			if err == nil {
+				require.Eventually(t, func() bool { return loop.idle() }, time.Second, time.Millisecond)
+				return
+			}
+		case <-deadline:
+			t.Fatal("the correction stayed in the pending slot while the broken set was retried")
+		}
+	}
+}
+
+// The pending-removal timer wakes the worker without a set; the hook that runs
+// there is where the retry and its forced reload happen, serialized with applies.
+func TestApplyLoopRunsAfterIdleOnWake(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	loop := newApplyLoop(appliedSections{}, func(context.Context, diffs.HaproxyConfDiffs) error {
+		return nil
+	}, func(diffs.HaproxyConfDiffs, error) {}, time.Now)
+	ran := make(chan struct{}, 1)
+	loop.afterIdle = func() {
+		select {
+		case ran <- struct{}{}:
+		default:
+		}
+	}
+
+	go loop.run(ctx)
+	loop.wakeUp()
+
+	select {
+	case <-ran:
+	case <-time.After(time.Second):
+		t.Fatal("the worker did not run the idle hook on a wake without a set")
+	}
+}

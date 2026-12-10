@@ -124,6 +124,14 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup, cfg AppManagerConfig
 		manager.emitResult,
 		time.Now,
 	)
+	manager.applyLoop.afterIdle = func() {
+		if manager.hasPendingServerRemovals() {
+			manager.retryPendingServerRemovals(ctx)
+		}
+		if manager.reload.NeedReload() {
+			_ = manager.reloadIfNeeded()
+		}
+	}
 
 	return manager, nil
 }
@@ -212,9 +220,9 @@ func (h *AppManagerImpl) Run() {
 			case <-h.ctx.Done():
 				return
 			case <-ticker.C:
-				if h.hasPendingServerRemovals() {
-					h.retryPendingServerRemovals(h.ctx)
-				}
+				// Run on the worker: the retry reads the runtime and may ask for
+				// a reload, both of which the apply path owns.
+				h.applyLoop.wakeUp()
 			}
 		}
 	})
@@ -395,6 +403,9 @@ func (h *AppManagerImpl) reloadIfNeeded() error {
 		return err
 	}
 	metrics.HaproxyReloadTotal.Inc()
+	// The reasons have been honoured: leaving them set would make the idle hook
+	// reload again on the next wake.
+	h.reload.Reset()
 	h.logger.LogAttrs(context.Background(), slog.LevelInfo, "Haproxy reloaded")
 	return nil
 }

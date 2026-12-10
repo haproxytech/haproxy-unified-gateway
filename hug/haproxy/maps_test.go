@@ -309,6 +309,18 @@ func (*mapPushTestClient) DefaultsSectionGet(string) (*models.Defaults, error) {
 	return &models.Defaults{}, nil
 }
 
+type reloadRecordingProcess struct {
+	noReloadProcess
+	reloads int
+}
+
+func (p *reloadRecordingProcess) Service(name string) (string, error) {
+	if name == "reload" {
+		p.reloads++
+	}
+	return "", nil
+}
+
 type failingReloadProcess struct{ noReloadProcess }
 
 func (*failingReloadProcess) Service(string) (string, error) {
@@ -332,8 +344,9 @@ func mapPushSet() (diffs.HaproxyConfDiffs, *maps.MapFileState) {
 func TestAFailedMapPushFallsBackToAReload(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	recorder := reload.NewRecorder(logger)
+	process := &reloadRecordingProcess{}
 	manager := &AppManagerImpl{
-		client: &mapPushTestClient{}, process: &noReloadProcess{}, logger: logger, reload: recorder,
+		client: &mapPushTestClient{}, process: process, logger: logger, reload: recorder,
 		params:                params.Params{RuntimeUpdateHaproxy: true},
 		mapRuntimeOverride:    &failingMapRuntime{},
 		pendingServerRemovals: map[string]map[string]struct{}{},
@@ -342,7 +355,8 @@ func TestAFailedMapPushFallsBackToAReload(t *testing.T) {
 
 	require.NoError(t, manager.applyCfgUpdates(changes),
 		"a runtime push failure must not fail an otherwise committed configuration")
-	require.True(t, recorder.NeedReload())
+	require.Equal(t, 1, process.reloads, "the file on disk is applied by one reload")
+	require.False(t, recorder.NeedReload(), "the honoured reason is consumed, not left for the next idle wake")
 }
 
 func TestAFailedMapPushAndFailedReloadFailsTheAttempt(t *testing.T) {
