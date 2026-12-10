@@ -250,6 +250,67 @@ const (
 )
 
 // EntryValue represents all the information necessary to compute the desired state for a given key in the map file
+// Clone returns a snapshot that does not alias this state. The applier keeps the
+// snapshot across retries while Gate keeps computing on the original.
+func (m *MapFileState) Clone() *MapFileState {
+	if m == nil {
+		return nil
+	}
+	clone := &MapFileState{
+		Entries:           make(map[EntryKey]*EntryValue, len(m.Entries)),
+		EntriesByResource: make(map[ResourceOrigin]map[EntryKey]struct{}, len(m.EntriesByResource)),
+		logger:            m.logger,
+		Path:              m.Path,
+		PlainValues:       m.PlainValues,
+	}
+	for entryKey, entryValue := range m.Entries {
+		if entryValue == nil {
+			clone.Entries[entryKey] = nil
+			continue
+		}
+		entry := &EntryValue{
+			IntentsByBackendByResouceOrigin: make(map[ResourceOrigin]map[string]*IntentValue,
+				len(entryValue.IntentsByBackendByResouceOrigin)),
+			CurrentValue: make(map[string]*WeightedValue, len(entryValue.CurrentValue)),
+			DiffValue:    make(map[string]*IntentValue, len(entryValue.DiffValue)),
+			DesiredValue: make(map[string]*WeightedValue, len(entryValue.DesiredValue)),
+		}
+		for origin, intents := range entryValue.IntentsByBackendByResouceOrigin {
+			copied := make(map[string]*IntentValue, len(intents))
+			for name, intent := range intents {
+				if intent != nil {
+					copied[name] = intent.Copy()
+				}
+			}
+			entry.IntentsByBackendByResouceOrigin[origin] = copied
+		}
+		for name, value := range entryValue.CurrentValue {
+			if value != nil {
+				entry.CurrentValue[name] = value.Copy()
+			}
+		}
+		for name, value := range entryValue.DiffValue {
+			if value != nil {
+				entry.DiffValue[name] = value.Copy()
+			}
+		}
+		for name, value := range entryValue.DesiredValue {
+			if value != nil {
+				entry.DesiredValue[name] = value.Copy()
+			}
+		}
+		clone.Entries[entryKey] = entry
+	}
+	for origin, keys := range m.EntriesByResource {
+		copied := make(map[EntryKey]struct{}, len(keys))
+		for key := range keys {
+			copied[key] = struct{}{}
+		}
+		clone.EntriesByResource[origin] = copied
+	}
+	return clone
+}
+
 type EntryValue struct {
 	// IntentsByBackendByResouceOrigin map[ResourceOrigin]*IntentValue
 	// in the following lines:
@@ -571,6 +632,13 @@ func (m *MapFileState) WriteOnDiskIfChanged() error {
 	)
 
 	// Written aside and renamed: HAProxy must never load a half-written map.
+	return writeMapAtomically(dir, m.Path.FullPath(), m.RenderContent())
+}
+
+// RenderContent renders the whole map file from the desired state. The write path
+// uses it, and the retry fingerprint hashes it, so a snapshot carries the same
+// bytes in both.
+func (m *MapFileState) RenderContent() []byte {
 	var f bytes.Buffer
 
 	orderedEntries := []EntryKey{}
@@ -603,7 +671,7 @@ func (m *MapFileState) WriteOnDiskIfChanged() error {
 			slog.String("key", key), slog.String("value", value))
 		fmt.Fprintf(&f, "%s %s\n", key, value)
 	}
-	return writeMapAtomically(dir, m.Path.FullPath(), f.Bytes())
+	return f.Bytes()
 }
 
 // Rename without fsync: maps are rebuilt on startup, avoiding disk flush stalls.

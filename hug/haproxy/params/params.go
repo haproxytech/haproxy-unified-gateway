@@ -20,4 +20,12 @@ type Params struct {
 	Test           bool
 	ForceRestart   bool
 	UseWithGopherd bool
+	// RuntimeUpdateHaproxy lets the applier push map, certificate and server
+	// updates through the runtime socket instead of relying on the reload alone.
+	RuntimeUpdateHaproxy bool
+	// StoreMapsOnDisk lets the applier write map files. When off, the maps are
+	// expected to reach HAProxy through the runtime socket alone.
+	StoreMapsOnDisk bool
+	// StoreCertificateOnDisk does the same for certificate and crt-list files.
+	StoreCertificateOnDisk bool
 }
