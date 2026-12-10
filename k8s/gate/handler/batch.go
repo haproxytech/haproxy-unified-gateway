@@ -387,7 +387,8 @@ func (h *eventHandlerImpl) applyResult(ctx context.Context, result diffs.Haproxy
 	h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", result))
 	gatetree := h.treeBuilder.GetTree()
 	gatetree.UpdateListenerProgrammedConditions(h.logger, result.ObservedGenerationsByOwner, result.Err)
-	gatetree.PrepareFrontendPolicyProgrammedConditionsAfterApply(result.VirtualListenerNamesWithFrontendPolicy, result.Err)
+	gatetree.PrepareFrontendPolicyProgrammedConditionsAfterApply(
+		result.VirtualListenerNamesWithFrontendPolicy, result.FrontendPolicyGenerations, result.Err)
 	h.statusUpdater.UpdateStatus(ctx, h.statusUpdater.PrepareFrontendPolicyStatusUpdate(gatetree.FrontendPolicies))
 	gateways, listenerSets := gatetree.RLockFeedbackView()
 	updates := h.statusUpdater.PrepareFeedbackStatusUpdate(ctx, result, gateways, listenerSets)

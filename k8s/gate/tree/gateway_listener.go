@@ -705,12 +705,14 @@ func (l *Listener) BuildConditions(treeGw *Gateway, previousStatus listenerPrevi
 
 	l.Valid = shouldProgramm
 	l.Accepted = isAccepted
-	// Still the Gateway's generation, even for an entry. The HAProxy feedback path
-	// compares what it wrote against this value before overwriting it, and it still
-	// reports per Gateway, so stamping an entry with its ListenerSet's generation here
-	// would make its feedback look permanently stale. Both sides move together when
-	// the feedback learns to report per origin.
-	l.Conditions.SetGeneration(treeGw.K8sResource.GetGeneration())
+	// The declaring resource's generation: the Gateway for its own listeners, the
+	// ListenerSet for an entry. The feedback reports the same origin, so one
+	// staleness guard applies to both.
+	generation := previousStatus.generation
+	if generation == 0 {
+		generation = treeGw.K8sResource.GetGeneration()
+	}
+	l.Conditions.SetGeneration(generation)
 }
 
 // listenerPreviousStatus is what the resource declaring a listener published about it

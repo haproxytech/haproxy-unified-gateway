@@ -665,16 +665,24 @@ func (b *VirtualListenerBuilderImpl) appendFrontendPolicyTargetStatus(
 // compares against it instead of losing it as an unchanged listener. The policy
 // snapshots are copied by the status updater, so no asynchronous writer retains
 // mutable tree state.
-func (t *GateTree) PrepareFrontendPolicyProgrammedConditionsAfterApply(virtualListenerNames []string, applicationError error) {
+func (t *GateTree) PrepareFrontendPolicyProgrammedConditionsAfterApply(
+	virtualListenerNames []string,
+	generations map[types.NamespacedName]int64,
+	applicationError error,
+) {
 	t.prepareFrontendPolicyProgrammedConditions(
-		virtualListenerNames, frontendPolicyConfigurationOutcomeAfterApply(applicationError),
+		virtualListenerNames, generations, frontendPolicyConfigurationOutcomeAfterApply(applicationError),
 	)
 }
 
 // prepareFrontendPolicyProgrammedConditions remembers an outcome on each named
 // VirtualListener, and publishes it on the status of the policies that selected it.
+// A non-nil generations map scopes the write to the spec the result submitted: a
+// policy whose generation moved since is left for the current cycle to report.
 func (t *GateTree) prepareFrontendPolicyProgrammedConditions(
-	virtualListenerNames []string, outcome frontendPolicyConfigurationOutcome,
+	virtualListenerNames []string,
+	generations map[types.NamespacedName]int64,
+	outcome frontendPolicyConfigurationOutcome,
 ) {
 	for _, virtualListenerName := range virtualListenerNames {
 		virtualListener := t.VirtualListeners[virtualListenerName]
@@ -689,6 +697,12 @@ func (t *GateTree) prepareFrontendPolicyProgrammedConditions(
 			continue
 		}
 		for _, target := range statusTargets.targets {
+			if generations != nil {
+				key := types.NamespacedName{Namespace: statusTargets.policy.Namespace, Name: statusTargets.policy.Name}
+				if generation, recorded := generations[key]; !recorded || generation != statusTargets.policy.Generation {
+					continue
+				}
+			}
 			apimeta.SetStatusCondition(
 				&statusTargets.policy.Status.Rules[target.ruleIndex].Ancestors[target.ancestorIndex].Conditions,
 				frontendPolicyProgrammedConditionFor(outcome, statusTargets.policy.Generation),
@@ -714,7 +728,7 @@ func (t *GateTree) PrepareFrontendPolicyStatusForConfigurationBuildFailure(virtu
 		return
 	}
 	outcome := frontendPolicyConfigurationOutcomeAfterBuildFailure(buildError)
-	t.prepareFrontendPolicyProgrammedConditions([]string{virtualListenerName}, outcome)
+	t.prepareFrontendPolicyProgrammedConditions([]string{virtualListenerName}, nil, outcome)
 	for _, target := range statusTargets.targets {
 		apimeta.SetStatusCondition(
 			&statusTargets.policy.Status.Rules[target.ruleIndex].Ancestors[target.ancestorIndex].Conditions,

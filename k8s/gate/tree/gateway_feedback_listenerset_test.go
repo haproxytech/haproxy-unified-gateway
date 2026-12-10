@@ -14,8 +14,10 @@
 package tree
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -62,6 +64,46 @@ func TestProgrammedFeedbackRefreshesTheListenerSetRollUp(t *testing.T) {
 		"re-taking the roll-up must not count the same ListenerSet twice")
 }
 
+// A result describes the spec generation it applied. A newer generation published
+// since then must survive a late result from an older attempt, whichever resource
+// declares the listener.
+func TestStaleListenerSetResultDoesNotStampANewerEntry(t *testing.T) {
+	f := newVerdictFixture(t, true)
+	lsKey := client.ObjectKey{Namespace: "tenant", Name: "ls"}
+	f.addListenerSet("tenant", "ls", attachmentAllowed, 12, "http")
+	entry := f.addContributedEntry("tenant", "ls", "http", true, metav1.ConditionUnknown)
+	entry.Valid = true
+	f.builder.ComputeTreeUpdates()
+
+	// A previous attempt at generation 12 published Programmed=True.
+	entry.Conditions[generic.ConditionType(gatewayv1.ListenerEntryConditionProgrammed)] = generic.Condition{
+		Type:               generic.ConditionType(gatewayv1.ListenerEntryConditionProgrammed),
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: 12,
+	}
+
+	// A stale attempt (generation 11) failed; it describes an older spec.
+	f.store.GateTree.UpdateListenerProgrammedConditions(
+		f.store.Logger,
+		ObservedGenerationsByOwner{{Kind: OwnerKindListenerSet, Key: lsKey}: 11},
+		errors.New("stale"),
+	)
+
+	programmed := conditionOf(t, entry.Conditions, string(gatewayv1.ListenerEntryConditionProgrammed))
+	assert.Equal(t, metav1.ConditionTrue, programmed.Status,
+		"a stale result stamped a newer spec")
+	assert.Equal(t, int64(12), programmed.ObservedGeneration)
+
+	// A current attempt (generation 12) failed and stamps the failure.
+	f.store.GateTree.UpdateListenerProgrammedConditions(
+		f.store.Logger,
+		ObservedGenerationsByOwner{{Kind: OwnerKindListenerSet, Key: lsKey}: 12},
+		errors.New("current"),
+	)
+	programmed = conditionOf(t, entry.Conditions, string(gatewayv1.ListenerEntryConditionProgrammed))
+	assert.Equal(t, metav1.ConditionFalse, programmed.Status)
+}
+
 // The same stamping, in the shape the transition puts it in: a ListenerSet that became
 // attachable in this very cycle, because the Gateway it names changed hands in it. The
 // other cases attach a ListenerSet whose parent was already ours, so no test had the two
@@ -87,12 +129,11 @@ func TestProgrammedFeedbackReachesAnEntryAttachedInTheSameCycle(t *testing.T) {
 	entry := f.addContributedEntry("tenant", "ls", "http", true, metav1.ConditionUnknown)
 	entry.Valid = true
 
-	// BuildConditions stamps the conditions of every listener it judges with the
-	// generation of the Gateway serving it -- an entry's included, since the listener
-	// knows no other resource. The fixture sets conditions directly, so the stamping is
-	// applied here: without it the entry's condition carries generation 0 and the
-	// staleness guard cannot be seen to misfire.
-	entry.Conditions.SetGeneration(f.gw.K8sResource.Generation)
+	// BuildConditions stamps an entry with the generation of the ListenerSet that
+	// declares it -- 1 here, below the Gateway's 7. The fixture sets conditions
+	// directly, so the stamping is applied here: without it the entry's condition
+	// carries generation 0 and the staleness guard cannot be seen to work.
+	entry.Conditions.SetGeneration(1)
 
 	f.builder.ComputeTreeUpdates()
 	lsKey := client.ObjectKey{Namespace: "tenant", Name: "ls"}
