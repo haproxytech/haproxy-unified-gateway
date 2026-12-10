@@ -388,6 +388,9 @@ func FilterTLSRouteStatusByControllerName(tlsRouteStatus v1alpha2.TLSRouteStatus
 // from each listener in gw at call time. SetStatus applies those conditions to
 // the live k8s gateway status.
 func newGatewayListenerFeedbackStatusPatcher(gw *tree.Gateway, logger *slog.Logger) StatusPatcher {
+	if gw == nil || gw.K8sResource == nil {
+		return &gatewayListenerFeedbackStatusPatcher{listenerProgrammedConditions: map[gatewayv1.SectionName]generic.Condition{}, logger: logger}
+	}
 	condType := generic.ConditionType(gatewayv1.ListenerConditionProgrammed)
 	snapshot := make(map[gatewayv1.SectionName]generic.Condition, len(gw.Listeners))
 	logger.LogAttrs(context.Background(), slog.LevelDebug, "[feedback] gateway",

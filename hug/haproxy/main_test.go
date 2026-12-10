@@ -91,7 +91,8 @@ func newTestAppManager(t *testing.T, storage *fakeMapsStorage) *AppManagerImpl {
 // A result is advisory: a full or unread channel must never block the apply.
 func TestEmitResultNeverBlocksAndDropsTheOldest(t *testing.T) {
 	results := make(chan diffs.HaproxyConfResult, 1)
-	manager := &AppManagerImpl{resultsCh: results}
+	logger := slog.New(slog.DiscardHandler)
+	manager := &AppManagerImpl{resultsCh: results, reload: reload.NewRecorder(logger)}
 	results <- diffs.HaproxyConfResult{}
 
 	manager.emitResult(diffs.HaproxyConfDiffs{
@@ -103,7 +104,7 @@ func TestEmitResultNeverBlocksAndDropsTheOldest(t *testing.T) {
 	require.Error(t, got.Err, "the newest result replaced the stale one")
 
 	// An unbuffered channel with no reader: the call still returns.
-	manager = &AppManagerImpl{resultsCh: make(chan diffs.HaproxyConfResult)}
+	manager = &AppManagerImpl{resultsCh: make(chan diffs.HaproxyConfResult), reload: reload.NewRecorder(logger)}
 	manager.emitResult(diffs.HaproxyConfDiffs{}, errors.New("refused"))
 }
 

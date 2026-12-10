@@ -37,7 +37,9 @@ func (s *StatusUpdaterImpl) PrepareFeedbackStatusUpdate(result diffs.HaproxyConf
 	updates := make(PreparedStatusUpdates, 0, len(result.GatewayObservedGenerations))
 	for gwKey := range result.GatewayObservedGenerations {
 		gw, ok := gateways[gwKey]
-		if !ok {
+		if !ok || gw == nil || gw.K8sResource == nil {
+			// The Gateway may have been deleted between the apply that produced
+			// the result and the batch that drains it.
 			continue
 		}
 		gwKey := gwKey
