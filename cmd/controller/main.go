@@ -132,10 +132,13 @@ func startHaproxyAppManager(
 	}
 
 	params := haproxyparams.Params{
-		Test:           hugConfig.Test,
-		UseWithGopherd: hugConfig.UseWithGopherd,
-		HaproxyDirs:    hugConfig.HaproxyDirs,
-		ForceRestart:   hugConfig.ForceRestartHaproxyAtStartup,
+		Test:                   hugConfig.Test,
+		UseWithGopherd:         hugConfig.UseWithGopherd,
+		HaproxyDirs:            hugConfig.HaproxyDirs,
+		ForceRestart:           hugConfig.ForceRestartHaproxyAtStartup,
+		RuntimeUpdateHaproxy:   gateconfig.HaproxyParams.RuntimeUpdateHaproxy,
+		StoreMapsOnDisk:        gateconfig.HaproxyParams.StoreMapsOnDisk,
+		StoreCertificateOnDisk: gateconfig.HaproxyParams.StoreCertificateOnDisk,
 	}
 	p := process.New(params, haproxyClient, gateconfig.Logger)
 	p.SetAPI(haproxyClient)

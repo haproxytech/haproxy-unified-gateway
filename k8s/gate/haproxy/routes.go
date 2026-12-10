@@ -15,12 +15,14 @@ package haproxy
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
@@ -30,22 +32,51 @@ import (
 )
 
 func (b *RouteMgrImpl) processRoutes() error {
-	// var err error
-
 	b.fillMaps()
-	var errs utils.Errors
-	errs.Add(b.writeMaps())
-
-	if !b.topManager.params.RuntimeUpdateHaproxy {
-		return nil
-	}
-	err := b.runtimeMapSync()
-	if err != nil {
-		reload.Instance().SetReload("runtime map update failed")
-		errs.Add(err)
-	}
+	// The applier owns delivery: write the changed files and push their entries.
+	// Gate only describes the desired state and moves on.
+	b.topManager.configuration.diffs.Maps = b.buildMapSnapshots()
 	b.ResetMapFiles()
-	return errs.Result()
+	return nil
+}
+
+// buildMapSnapshots clones the map files this cycle changed. Full content, not a
+// pointer to the moving state: the snapshot is retried by the applier while Gate
+// keeps computing.
+func (b *RouteMgrImpl) buildMapSnapshots() map[string]*maps.MapFileState {
+	snapshots := make(map[string]*maps.MapFileState)
+	for _, mapFiles := range b.topManager.params.mapsStorage.GetMaps() {
+		for _, mapFile := range mapFiles {
+			if !mapFileNeedsDelivery(mapFile, b.topManager.params.StoreMapsOnDisk) {
+				continue
+			}
+			snapshots[mapFile.Path.FullPath()] = mapFile.Clone()
+		}
+	}
+	return snapshots
+}
+
+// mapFileNeedsDelivery reports whether the applier must see this file: it changed,
+// or it does not exist yet. The configuration references every map at load time,
+// including the empty ones, so a missing placeholder must be written too.
+func mapFileNeedsDelivery(mapFile *maps.MapFileState, storeOnDisk bool) bool {
+	if hasPendingMapDiff(mapFile) {
+		return true
+	}
+	if !storeOnDisk {
+		return false
+	}
+	_, err := os.Stat(mapFile.Path.FullPath())
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+func hasPendingMapDiff(mapFile *maps.MapFileState) bool {
+	for _, entry := range mapFile.Entries {
+		if entry != nil && len(entry.DiffValue) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *RouteMgrImpl) ResetMapFiles() {

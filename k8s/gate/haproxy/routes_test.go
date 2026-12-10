@@ -1,13 +1,12 @@
 package haproxy
 
 import (
-	"errors"
 	"io"
 	"log/slog"
-	"strings"
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
+	"github.com/stretchr/testify/require"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -290,138 +289,13 @@ func TestResolveEntryLazyInit(t *testing.T) {
 	}
 }
 
-// The runtime CLI splits commands on ';' and consumes a lone '\' before other
-// characters. Map keys and values must therefore escape both, or the stored
-// entry is truncated at the first ';' — which is how conditional route
-// values, being ';'-delimited candidate lists, first broke in conformance.
-func TestEscapeForRuntime(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{"plain key", "l1/r1/", "l1/r1/"},
-		{"conditional value", "~1;h=version:e:one>be1;>be2", `~1\;h=version:e:one>be1\;>be2`},
-		{"semicolon in path", "l1/r1/api;v1/", `l1/r1/api\;v1/`},
-		{"json value", `{"a":"wr","l":"be1:1"}`, `{"a":"wr","l":"be1:1"}`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Values escape backslashes; keys keep the historical
-			// backslash handling and only gain ';' escaping.
-			if got := escapeValueForRuntime(tt.in); got != tt.want {
-				t.Errorf("escapeValueForRuntime(%q) = %q, want %q", tt.in, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestEscapeValueForRuntimeBackslash(t *testing.T) {
-	// A backslash must survive the CLI's own unescaping.
-	if got := escapeValueForRuntime(`a\b;c`); got != `a\\b\;c` {
-		t.Errorf("got %q, want %q", got, `a\\b\;c`)
-	}
-}
-
-func TestEscapeSlashForRuntimeSemicolon(t *testing.T) {
-	if got := escapeSlashForRuntime("l1/r1/a;b"); got != `l1/r1/a\;b` {
-		t.Errorf("got %q, want %q", got, `l1/r1/a\;b`)
-	}
-}
-
-// rawMapCommand must accept the empty and plain replies HAProxy sends for
-// successful map edits, and turn the "[N]:"-prefixed replies its socket
-// framing produces for errors -- 'entry not found.' among them, which the
-// set-then-add fallback matches -- into errors carrying that text.
-func TestRawMapCommand(t *testing.T) {
-	tests := []struct {
-		name    string
-		out     string
-		execErr error
-		wantErr string
-	}{
-		{name: "empty reply is success", out: ""},
-		{name: "plain reply is success", out: "some data"},
-		{name: "short reply is success", out: "[1]:"},
-		{
-			name:    "entry not found is an error",
-			out:     "[1]: entry not found.\n",
-			wantErr: "entry not found",
-		},
-		{
-			name:    "any severity code is an error",
-			out:     "[3]: No such backend.\n",
-			wantErr: "No such backend",
-		},
-		{
-			name:    "transport error is wrapped with the command",
-			execErr: errors.New("connection refused"),
-			wantErr: "connection refused",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			command := "set map #9 key value"
-			exec := func(string) (string, error) { return tt.out, tt.execErr }
-			err := rawMapCommand(exec, command)
-			switch {
-			case tt.wantErr == "":
-				if err != nil {
-					t.Errorf("rawMapCommand() = %q, want nil", err)
-				}
-			case err == nil:
-				t.Errorf("rawMapCommand() = nil, want error containing %q", tt.wantErr)
-			case !strings.Contains(err.Error(), tt.wantErr):
-				t.Errorf("rawMapCommand() = %q, want error containing %q", err, tt.wantErr)
-			}
-			if err != nil && !strings.Contains(err.Error(), command) {
-				t.Errorf("rawMapCommand() = %q, want the command in the error", err)
-			}
-		})
-	}
-}
-
-// One failing map entry must not stop the pass: the entries after it are
-// still pushed, and every failure is reported. A return-on-error here is
-// what turned a single poisoned entry into collateral 404s for the innocent
-// routes sharing its batch.
-func TestSyncMapFileAccumulatesErrors(t *testing.T) {
+// A missing map file must be sent to the applier so it can create the empty
+// placeholder the configuration references -- unless maps are not stored on
+// disk at all, in which case only changes are delivered.
+func TestMapFileNeedsDeliveryHonoursStoreMapsOnDisk(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := &RouteMgrImpl{
-		topManager: &HaproxyConfMgrImpl{logger: logger},
-	}
-	one := int32(1)
-	entries := map[maps.EntryKey]*maps.EntryValue{}
-	for _, hostname := range []string{"l1/a", "l1/b", "l1/c"} {
-		entries[maps.EntryKey{Hostname: hostname}] = &maps.EntryValue{
-			DesiredValue: map[string]*maps.WeightedValue{
-				"be1": {ValueName: "be1", Weight: &one},
-			},
-		}
-	}
-	mapFile := maps.NewMapFileState(t.TempDir(), "listener_route_wildcard_match.map", logger)
-	mapFile.Entries = entries
+	state := maps.NewMapFileState(t.TempDir(), "missing.map", logger)
 
-	var commands []string
-	exec := func(command string) (string, error) {
-		commands = append(commands, command)
-		// Not "entry not found": the set→add fallback must not fire, so
-		// each entry accounts for exactly one command.
-		return "[2]: socket is broken", nil
-	}
-
-	err := mgr.syncMapFile(exec, "#9", mapFile)
-
-	if err == nil {
-		t.Fatal("syncMapFile() = nil, want the accumulated failures")
-	}
-	for _, hostname := range []string{"l1/a", "l1/b", "l1/c"} {
-		if !strings.Contains(err.Error(), hostname) {
-			t.Errorf("syncMapFile() error misses the %q entry: %q", hostname, err)
-		}
-	}
-	if len(commands) != len(entries) {
-		t.Errorf("executor ran %d commands, want %d: the entries after the first failure were never attempted: %v",
-			len(commands), len(entries), commands)
-	}
+	require.True(t, mapFileNeedsDelivery(state, true), "the file is absent and the configuration references it")
+	require.False(t, mapFileNeedsDelivery(state, false), "no file is written in runtime-only mode")
 }

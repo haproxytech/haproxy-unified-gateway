@@ -16,9 +16,7 @@ package haproxy
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -26,27 +24,11 @@ import (
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/metrics"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/protocols"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 )
-
-var re = regexp.MustCompile(`\\+`)
-
-// ErrMapRuntimeUpdate is an error type for runtime map update failures
-type ErrMapRuntimeUpdate struct {
-	Err     error
-	Type    string
-	MapName string
-	Key     string
-	Value   string
-}
-
-func (e *ErrMapRuntimeUpdate) Error() string {
-	return "runtime " + e.Type + " map error: map '" + e.MapName + "', key '" + e.Key + "', value '" + e.Value + "': " + e.Err.Error()
-}
 
 func (b *RouteMgrImpl) fillMaps() {
 	b.clearChangedRouteMaps()
@@ -537,209 +519,4 @@ func (b *RouteMgrImpl) fillMapsForHTTPRoutes() {
 			logging.LogAttrError(errs.Result()),
 		)
 	}
-}
-
-func (b *RouteMgrImpl) writeMaps() error {
-	if !b.topManager.params.StoreMapsOnDisk {
-		return nil
-	}
-
-	var errs utils.Errors
-	mapsStorage := b.topManager.params.mapsStorage
-	for _, mapDir := range mapsStorage.GetMaps() {
-		if mapDir == nil {
-			continue
-		}
-		for _, mapFile := range mapDir {
-			if err := mapFile.WriteOnDiskIfChanged(); err != nil {
-				metrics.MapStorageOperations.WithLabelValues("write", "error").Inc()
-				errs.Add(err)
-			} else {
-				metrics.MapStorageOperations.WithLabelValues("write", "ok").Inc()
-			}
-		}
-	}
-	if len(errs) > 0 {
-		b.topManager.logger.LogAttrs(
-			context.Background(), slog.LevelError, "Failed to fill maps for HTTP routes",
-			logging.LogAttrError(errs.Result()),
-		)
-	}
-	return errs.Result()
-}
-
-// runtimeMapSync updates the runtime maps through runtime API. A map whose
-// id cannot be resolved and an entry whose command fails do not stop the
-// pass: errors are accumulated, so one poisoned entry cannot starve the
-// entries behind it, and the caller receives everything at the end.
-func (b *RouteMgrImpl) runtimeMapSync() error {
-	mapsStorage := b.topManager.params.mapsStorage
-	runtimeClient := b.topManager.haproxyClient.RuntimeClient()
-
-	var errs utils.Errors
-	for _, mapFiles := range mapsStorage.GetMaps() {
-		for _, mapData := range mapFiles {
-			if len(mapData.Entries) == 0 {
-				continue
-			}
-			mapID, err := b.getMapID(mapData.Path.FullPath())
-			if err != nil {
-				b.topManager.logger.LogAttrs(
-					context.Background(), slog.LevelError,
-					"map [runtime] show maps error",
-					logging.LogAttrMapFilePath(mapData.Path.FileName),
-					logging.LogAttrError(err),
-				)
-				errs.Add(err)
-				continue
-			}
-			if mapID == "" {
-				b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "map [runtime] skipping as mapID is empty", slog.String("map", mapData.Path.FileName))
-				continue
-			}
-			errs.Add(b.syncMapFile(runtimeClient.ExecuteRaw, mapID, mapData))
-		}
-	}
-	return errs.Result()
-}
-
-// syncMapFile pushes every entry of one map through the runtime API,
-// accumulating per-entry errors: a map is only as poisoned as its own bad
-// entries, and the entries after a failing one must still be attempted.
-func (b *RouteMgrImpl) syncMapFile(exec rawExecutor, mapID string, mapData *maps.MapFileState) error {
-	var errs utils.Errors
-	for entryKey, entryValue := range mapData.Entries {
-		key := escapeSlashForRuntime(entryKey.Hostname)
-		if entryKey.Path != "" {
-			key += escapeSlashForRuntime(entryKey.Path)
-		}
-		routeValue := mapData.BuildValue(entryValue.DesiredValue)
-		// The CLI splits on whitespace, same framing as the map file.
-		if maps.IsUnsafeEntry(entryKey.Hostname+entryKey.Path, routeValue) {
-			b.topManager.logger.LogAttrs(context.Background(), slog.LevelError,
-				"map [runtime] entry skipped: separator in key or value",
-				slog.String("map", mapData.Path.FileName), slog.String("key", key))
-			continue
-		}
-		// if routeValue is empty, delete the entry
-		if routeValue == "" {
-			b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Deleting map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
-			err := rawMapCommand(exec, "del map "+mapID+" "+key)
-			if err != nil {
-				metrics.MapStorageOperations.WithLabelValues("runtime_delete", "error").Inc()
-				b.topManager.logger.LogAttrs(
-					context.Background(), slog.LevelError,
-					"[failure] Deleting map [runtime] entry",
-					logging.LogAttrMapFilePath(mapData.Path.FileName),
-					slog.String("key", key),
-					logging.LogAttrError(err),
-				)
-				errs.Add(err)
-				continue
-			}
-			metrics.MapStorageOperations.WithLabelValues("runtime_delete", "ok").Inc()
-			b.topManager.logger.LogAttrs(
-				context.Background(), slog.LevelInfo,
-				"[success] Deleting map [runtime] entry",
-				logging.LogAttrMapFilePath(mapData.Path.FileName),
-				slog.String("key", key),
-			)
-			continue
-		}
-		// else update the entry
-		b.topManager.logger.LogAttrs(context.Background(), slog.LevelDebug, "Set map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
-
-		value := escapeValueForRuntime(routeValue)
-		err := rawMapCommand(exec, "set map "+mapID+" "+key+" "+value)
-		if err != nil {
-			if strings.Contains(err.Error(), "entry not found") {
-				err = rawMapCommand(exec, "add map "+mapID+" "+key+" "+value)
-			}
-			if err != nil {
-				metrics.MapStorageOperations.WithLabelValues("runtime_set", "error").Inc()
-				b.topManager.logger.LogAttrs(
-					context.Background(), slog.LevelError,
-					"[failure] Set map [runtime] entry",
-					slog.String("map", mapData.Path.FileName),
-					slog.String("key", key),
-					logging.LogAttrError(err),
-				)
-				errs.Add(err)
-				continue
-			}
-		}
-		metrics.MapStorageOperations.WithLabelValues("runtime_set", "ok").Inc()
-		b.topManager.logger.LogAttrs(
-			context.Background(), slog.LevelDebug,
-			"[success] Set map [runtime] entry",
-			slog.String("map", mapData.Path.FileName),
-			slog.String("key", key),
-		)
-	}
-	return errs.Result()
-}
-
-func (b *RouteMgrImpl) getMapID(fullPath string) (string, error) {
-	runtimeClient := b.topManager.haproxyClient.RuntimeClient()
-	// find the id of a map entry
-	shownMaps, err := runtimeClient.ShowMaps()
-	if err != nil {
-		return "", err
-	}
-	for _, m := range shownMaps {
-		if m.File == fullPath {
-			return "#" + m.ID, nil
-		}
-	}
-	return "", nil
-}
-
-// escapeSlashForRuntime escapes CLI metacharacters in a map key: the runtime
-// API splits commands on ';' and consumes a lone '\' before other characters,
-// so a key containing either would be truncated or altered on the wire.
-func escapeSlashForRuntime(key string) string {
-	escaped := re.ReplaceAllStringFunc(key, func(s string) string {
-		return `\` + s
-	})
-	return strings.ReplaceAll(escaped, `;`, `\;`)
-}
-
-// escapeValueForRuntime escapes a map value for the runtime CLI. On-disk map
-// files take raw values; only the CLI protocol needs escaping. Conditional
-// route values are ';'-delimited candidate lists, so without this the stored
-// value would be cut at the first delimiter.
-func escapeValueForRuntime(value string) string {
-	escaped := strings.ReplaceAll(value, `\`, `\\`)
-	return strings.ReplaceAll(escaped, `;`, `\;`)
-}
-
-// rawExecutor runs one runtime CLI command and returns its raw response.
-type rawExecutor func(command string) (string, error)
-
-// rawMapCommand sends one map command through the runtime API's raw path and
-// reads HAProxy's answer the way client-native's Execute does: error replies
-// carry a leading "[N]:" severity code, which client-native's own socket
-// framing asks for, so the raw and the guarded path see the same replies.
-//
-// The raw path is deliberate. client-native's Execute rejects every command
-// containing ';' -- an anti-injection guard that also rejects the ESCAPED
-// '\;' escapeValueForRuntime writes into the map values of conditional
-// routes -- so a conditional value could never be pushed at runtime and only
-// landed through the reload the failure triggered. The escaping already
-// provides the guarantee the guard aims at, ';' and '\' neutralized,
-// whitespace rejected by maps.IsUnsafeEntry, and every part of the command
-// is HUG-generated. Revert to DeleteMapEntry/SetMapEntry/AddMapEntry when
-// client-native accepts escaped semicolons.
-func rawMapCommand(exec rawExecutor, command string) error {
-	out, err := exec(command)
-	if err != nil {
-		return fmt.Errorf("%w [%s]", err, command)
-	}
-	if len(out) > 4 {
-		switch out[0:4] {
-		case "[3]:", "[2]:", "[1]:", "[0]:":
-			return fmt.Errorf("[%c] %s [%s]", out[1], out[4:], command)
-		}
-	}
-	return nil
 }

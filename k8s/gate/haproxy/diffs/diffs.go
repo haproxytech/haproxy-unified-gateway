@@ -23,6 +23,7 @@ import (
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"k8s.io/apimachinery/pkg/types"
@@ -63,17 +64,9 @@ type HaproxyConfDiffs struct {
 	Updated                   structured.Structured
 	Deleted                   structured.Structured
 	FrontendPolicyGenerations map[types.NamespacedName]int64
-	// If not nil, it has to be closed
-	// If the gate controller is setup to use runtime commands, it has to be closed after applying the diffs.
-	// If the gate controller is setup to not use runtime commands, it can be closed immediately after having received the diffs.
-	// h.applyCfgUpdates(haproxyCfg)
-	// if haproxyCfg.Done != nil {
-	//  close(haproxyCfg.Done)
-	// }
-	Done chan struct{}
-	// ResultCh, when non-nil, receives exactly one HaproxyConfResult after
-	// the diffs have been applied. The channel must be buffered (size >= 1).
-	ResultCh chan HaproxyConfResult
+	// Maps maps a map file's full path to a snapshot of its desired state. The
+	// applier writes the file and pushes its entries; Gate no longer does either.
+	Maps map[string]*maps.MapFileState
 
 	MergeStrategies MergeStrategies
 	// VirtualListenerNamesWithFrontendPolicy and FrontendPolicyGenerations
@@ -85,7 +78,8 @@ type HaproxyConfDiffs struct {
 
 // IsConfigEmpty returns true if the HaproxyConfDiffs (excluding the cert and certList) is empty.
 func (c HaproxyConfDiffs) IsConfigEmpty() bool {
-	return c.Created.IsConfigEmpty() && c.Updated.IsConfigEmpty() && c.Deleted.IsConfigEmpty()
+	return len(c.Maps) == 0 &&
+		c.Created.IsConfigEmpty() && c.Updated.IsConfigEmpty() && c.Deleted.IsConfigEmpty()
 }
 
 // ObservedGenerationsByOwner builds the per-resource generations from the metadata of all Created
@@ -160,6 +154,16 @@ func (c HaproxyConfDiffs) ResourceFingerprint() string {
 			entriesOfTheFingerprint = append(entriesOfTheFingerprint,
 				"defaults|"+sectionKey+"|"+renderForFingerprint(defaultsSection))
 		}
+	}
+
+	// A map snapshot renders deterministically (entries are sorted), so the file
+	// content identifies the input a retry would resend.
+	for path, snapshot := range c.Maps {
+		if snapshot == nil {
+			continue
+		}
+		entriesOfTheFingerprint = append(entriesOfTheFingerprint,
+			"maps|"+path+"|"+string(snapshot.RenderContent()))
 	}
 
 	slices.Sort(entriesOfTheFingerprint)

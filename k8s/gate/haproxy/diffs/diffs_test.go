@@ -14,10 +14,13 @@
 package diffs
 
 import (
+	"log/slog"
 	"testing"
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -208,5 +211,20 @@ func TestExtractObservedGenerationsKeepsEachDeclaringKind(t *testing.T) {
 		if gotGen != wantGen {
 			t.Errorf("owner %v: got generation %d, want %d", owner, gotGen, wantGen)
 		}
+	}
+}
+
+// A set that changes only a map file must still be sent: maps are no longer
+// written as a side effect of computing the configuration.
+func TestMapOnlyDiffSetIsNotEmpty(t *testing.T) {
+	state := maps.NewMapFileState("fe", "test.map", slog.New(slog.DiscardHandler))
+	d := HaproxyConfDiffs{
+		Created: structured.NewStructuredConf(),
+		Updated: structured.NewStructuredConf(),
+		Deleted: structured.NewStructuredConf(),
+		Maps:    map[string]*maps.MapFileState{state.Path.FullPath(): state},
+	}
+	if d.IsConfigEmpty() {
+		t.Fatal("a map-only diff set was reported empty and would never be sent")
 	}
 }
