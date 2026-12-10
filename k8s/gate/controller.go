@@ -134,6 +134,7 @@ func Add(
 		ExtractGVK:                 extractGVK,
 		ControllerConfNsName:       cfg.HugConfCRD,
 		TransferHaproxyConfChannel: cfg.TransferHaproxyConfChannel,
+		ApplyResultChannel:         cfg.ApplyResultChannel,
 		K8sClient:                  mgr.GetClient(),
 		K8sReader:                  mgr.GetAPIReader(),
 		StoreCertificateOnDisk:     cfg.HaproxyParams.StoreCertificateOnDisk,

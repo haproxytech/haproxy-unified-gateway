@@ -15,14 +15,18 @@
 package haproxy
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeMapsStorage records the maps directories removals and fails the ones the
@@ -82,6 +86,26 @@ func newTestAppManager(t *testing.T, storage *fakeMapsStorage) *AppManagerImpl {
 		reload:                      reload.NewRecorder(logger),
 		frontendsPendingMapsRemoval: map[string]struct{}{},
 	}
+}
+
+// A result is advisory: a full or unread channel must never block the apply.
+func TestEmitResultNeverBlocksAndDropsTheOldest(t *testing.T) {
+	results := make(chan diffs.HaproxyConfResult, 1)
+	manager := &AppManagerImpl{resultsCh: results}
+	results <- diffs.HaproxyConfResult{SubmissionID: 1}
+
+	manager.emitResult(diffs.HaproxyConfDiffs{
+		Created: structured.NewStructuredConf(), Updated: structured.NewStructuredConf(),
+		Deleted: structured.NewStructuredConf(),
+	}, errors.New("refused"))
+
+	got := <-results
+	require.Error(t, got.Err, "the newest result replaced the stale one")
+	require.Equal(t, uint64(1), got.SubmissionID)
+
+	// An unbuffered channel with no reader: the call still returns.
+	manager = &AppManagerImpl{resultsCh: make(chan diffs.HaproxyConfResult)}
+	manager.emitResult(diffs.HaproxyConfDiffs{}, errors.New("refused"))
 }
 
 func TestFlushMapsDirectoriesRemovalKeepsFailuresQueued(t *testing.T) {

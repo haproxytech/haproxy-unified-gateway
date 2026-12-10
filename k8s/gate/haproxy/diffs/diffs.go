@@ -41,20 +41,28 @@ type MergeStrategies struct {
 type ObservedGenerationsByOwner = tree.ObservedGenerationsByOwner
 
 // HaproxyConfResult is the outcome of a single HaproxyConfDiffs processing
-// cycle, sent back to the controller via HaproxyConfDiffs.ResultCh.
+// cycle, sent to the controller on the apply result channel. It exists to patch
+// Kubernetes status: no diff computation reads it.
 type HaproxyConfResult struct {
-	Err                        error
+	Err error
+	// ObservedGenerationsByOwner is the declaring resource -> generation the
+	// attempt carried, so status can skip a spec that moved since.
 	ObservedGenerationsByOwner ObservedGenerationsByOwner
-	// ReloadFailed is true when the configuration was committed but HAProxy
-	// refused to reload it: the diffs were applied and must not be replayed, but
-	// the reload has to be retried.
-	ReloadFailed bool
+	FrontendPolicyGenerations  map[types.NamespacedName]int64
+	// VirtualListenerNamesWithFrontendPolicy names the VirtualListeners whose
+	// outcome this attempt decided, and the generations of the policies that
+	// selected them. A reload-only retry carries every policy-configured
+	// VirtualListener, because the reload re-checks the whole configuration.
+	VirtualListenerNamesWithFrontendPolicy []string
+	// SubmissionID identifies the attempt in logs and metrics only.
+	SubmissionID uint64
 }
 
 type HaproxyConfDiffs struct {
-	Created structured.Structured
-	Updated structured.Structured
-	Deleted structured.Structured
+	Created                   structured.Structured
+	Updated                   structured.Structured
+	Deleted                   structured.Structured
+	FrontendPolicyGenerations map[types.NamespacedName]int64
 	// If not nil, it has to be closed
 	// If the gate controller is setup to use runtime commands, it has to be closed after applying the diffs.
 	// If the gate controller is setup to not use runtime commands, it can be closed immediately after having received the diffs.
@@ -68,7 +76,11 @@ type HaproxyConfDiffs struct {
 	ResultCh chan HaproxyConfResult
 
 	MergeStrategies MergeStrategies
-	ReloadNeed      bool
+	// VirtualListenerNamesWithFrontendPolicy and FrontendPolicyGenerations
+	// travel with the set so the applier can echo them in the result of the
+	// attempt that carries it.
+	VirtualListenerNamesWithFrontendPolicy []string
+	ReloadNeed                             bool
 }
 
 // IsConfigEmpty returns true if the HaproxyConfDiffs (excluding the cert and certList) is empty.

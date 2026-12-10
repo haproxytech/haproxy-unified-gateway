@@ -6,9 +6,7 @@ package handler
 import (
 	"context"
 	"log/slog"
-	"sync"
 	"testing"
-	"time"
 
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
@@ -18,35 +16,16 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// recordingConfMgr records the apply outcomes the handler hands back, and nothing
-// else: the timeout path must not compute diffs.
-type recordingConfMgr struct {
-	mu      sync.Mutex
-	results []diffs.HaproxyConfResult
-}
+// recordingConfMgr is the minimum the handler needs from the configuration
+// manager: the apply result path must not compute or replay diffs.
+type recordingConfMgr struct{}
 
 func (*recordingConfMgr) ComputeDiffs(context.Context) error { return nil }
 
-func (*recordingConfMgr) GetDiffs() (diffs.HaproxyConfDiffs, []string) {
-	return diffs.HaproxyConfDiffs{}, nil
+func (*recordingConfMgr) GetDiffs() diffs.HaproxyConfDiffs {
+	return diffs.HaproxyConfDiffs{}
 }
 
-func (m *recordingConfMgr) RecordDiffApplicationOutcome(result diffs.HaproxyConfResult) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.results = append(m.results, result)
-}
-
-func (*recordingConfMgr) HasConfigurationToRetry() bool { return false }
-
-func (m *recordingConfMgr) recorded() []diffs.HaproxyConfResult {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]diffs.HaproxyConfResult(nil), m.results...)
-}
-
-// countingStatusUpdater counts what the handler publishes. Its policy counter is
-// the one this test is about: a cycle with no result has no policy outcome.
 type countingStatusUpdater struct {
 	policyPreparations int
 	published          int
@@ -87,34 +66,60 @@ func (s *countingStatusUpdater) PrepareFrontendPolicyStatusUpdate(
 	return nil
 }
 
-// TestTimedOutApplyResultIsReplayedWithoutReportingAFailure pins what a cycle
-// whose result never arrived may and may not claim. It is the counterpart of the
-// FrontendPolicy status the successful path publishes: there, the result carries
-// the observed generations and the outcome. Here there is neither, so the cycle is
-// replayed and nothing is published -- in particular no ApplicationFailed on a
-// configuration that may well have been applied.
-func TestTimedOutApplyResultIsReplayedWithoutReportingAFailure(t *testing.T) {
-	shortened := applyResultTimeout
-	applyResultTimeout = 10 * time.Millisecond
-	t.Cleanup(func() { applyResultTimeout = shortened })
-
-	confMgr := &recordingConfMgr{}
-	updater := &countingStatusUpdater{}
-	handler := &eventHandlerImpl{
-		haproxyConfBuilder: confMgr,
+func newApplyResultTestHandler(updater status.StatusUpdater, results chan diffs.HaproxyConfResult) *eventHandlerImpl {
+	return &eventHandlerImpl{
+		haproxyConfBuilder: &recordingConfMgr{},
 		statusUpdater:      updater,
 		logger:             slog.New(slog.DiscardHandler),
+		treeBuilder: GateTreeBuilder{
+			ControllerStore: &tree.ControllerStore{GateTree: tree.NewGateTree()},
+		},
+		config:       GateTreeConfig{ApplyResultChannel: results},
+		resultsReady: make(chan struct{}, 1),
 	}
+}
 
-	// Nothing will ever arrive on this channel: the call has to give up on its own.
-	noResult := make(chan diffs.HaproxyConfResult)
-	handler.processResultFromDiffApplication(t.Context(), noResult, []string{"http_8080"})
+// A result that arrived is drained and published: listeners get their Programmed
+// feedback and the policy status is prepared. Nothing in the path computes diffs.
+func TestApplyResultIsDrainedAndPublished(t *testing.T) {
+	updater := &countingStatusUpdater{}
+	handler := newApplyResultTestHandler(updater, make(chan diffs.HaproxyConfResult))
+	handler.pendingResults = []diffs.HaproxyConfResult{{
+		VirtualListenerNamesWithFrontendPolicy: []string{"http_8080"},
+	}}
 
-	outcomes := confMgr.recorded()
-	require.Len(t, outcomes, 1, "an unknown outcome is recorded once, so the diffs are replayed")
-	require.Error(t, outcomes[0].Err)
-	require.False(t, outcomes[0].ReloadFailed, "the configuration was not committed either: this is a full replay")
-	require.Zero(t, updater.policyPreparations,
-		"no result means no policy outcome: the status must stay Pending rather than claim a failure")
-	require.Zero(t, updater.published, "nothing is published for a cycle whose outcome is unknown")
+	handler.drainApplyResults(t.Context())
+
+	require.Equal(t, 1, updater.policyPreparations, "the result's policies are the ones it decided")
+	require.Equal(t, 2, updater.published, "the policy status and the feedback status are dispatched")
+}
+
+// Draining is non-blocking: a batch with no result keeps running the event loop.
+func TestDrainApplyResultsReturnsWhenNoResultArrived(t *testing.T) {
+	handler := newApplyResultTestHandler(&countingStatusUpdater{}, make(chan diffs.HaproxyConfResult))
+
+	handler.drainApplyResults(t.Context())
+
+	require.Empty(t, handler.pendingResults)
+}
+
+// The collector queues what the applier sends and pings the event loop, so the
+// result is picked up by the next batch rather than by a waiter.
+func TestCollectorQueuesResultsAndSignalsTheLoop(t *testing.T) {
+	results := make(chan diffs.HaproxyConfResult)
+	handler := newApplyResultTestHandler(&countingStatusUpdater{}, results)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go handler.collectApplyResults(ctx)
+
+	results <- diffs.HaproxyConfResult{SubmissionID: 7}
+
+	select {
+	case <-handler.ResultsReady():
+	case <-ctx.Done():
+		t.Fatal("the collector never signalled the event loop")
+	}
+	require.Len(t, handler.pendingResults, 1)
+	require.Equal(t, uint64(7), handler.pendingResults[0].SubmissionID)
 }
