@@ -36,6 +36,7 @@ import (
 	haproxyparams "github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/process"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/jobs/gwapi"
+	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	gate "github.com/haproxytech/haproxy-unified-gateway/k8s/gate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
@@ -266,7 +267,8 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	var wg sync.WaitGroup
 	test.HaproxyCfgDir = gateconfig.HaproxyParams.CfgDir
 	test.RuntimeSocketPath = gateconfig.HaproxyParams.RuntimeSocket
-	haproxyClient, err := hapapi.New(gateconfig.Logger, gateconfig.HaproxyParams.CfgDir,
+	applierReload := reload.NewRecorder(gateconfig.Logger)
+	haproxyClient, err := hapapi.New(gateconfig.Logger, applierReload, gateconfig.HaproxyParams.CfgDir,
 		gateconfig.HaproxyParams.MainCfgFile, gateconfig.HaproxyParams.HaproxyBinary, gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile)
 	if err != nil {
 		err = fmt.Errorf("failed to initialize haproxy API client: %w", err)
@@ -290,7 +292,8 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 		haproxyClient, p,
 		params,
 		gateconfig.Logger,
-		mapsStorage)
+		mapsStorage,
+		applierReload)
 	if err != nil {
 		panic(err)
 	}

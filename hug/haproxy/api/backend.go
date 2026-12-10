@@ -18,7 +18,6 @@ import (
 	"log/slog"
 
 	"github.com/haproxytech/client-native/v6/models"
-	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 
 	"github.com/google/go-cmp/cmp"
@@ -42,7 +41,7 @@ func (c *clientNative) BackendCreate(backend models.Backend) error {
 			return err
 		}
 	}
-	reload.Instance().SetReload("Backend upserted %s", backend.Name)
+	c.reload.SetReload("Backend upserted %s", backend.Name)
 
 	return err
 }
@@ -64,7 +63,7 @@ func (c *clientNative) BackendDelete(backendName string) error {
 		return err
 	}
 
-	reload.Instance().SetReload("Backend deleted %s", backendName)
+	c.reload.SetReload("Backend deleted %s", backendName)
 
 	return nil
 }
@@ -128,11 +127,11 @@ func (c *clientNative) BackendEdit(backend models.Backend) error {
 	// Servers only updated
 	// Did we try runtime updates? (server state update)
 	if onlyServersUpdated {
-		if reload.Instance().DynamicUpdateServerStateAttempted() {
+		if c.reload.DynamicUpdateServerStateAttempted() {
 			// Yes we did perform runtime update of server states
-			if reload.Instance().DynamicUpdateServerStateFailed() {
+			if c.reload.DynamicUpdateServerStateFailed() {
 				// If failed, we need to reload
-				reload.Instance().SetReload("[onlyServersUpdated] [runtime] servers state update failure - backend %s", backend.Name)
+				c.reload.SetReload("[onlyServersUpdated] [runtime] servers state update failure - backend %s", backend.Name)
 			} else {
 				c.logger.LogAttrs(
 					context.Background(), slog.LevelDebug, "[onlyServersUpdated] [runtime] success",
@@ -141,10 +140,10 @@ func (c *clientNative) BackendEdit(backend models.Backend) error {
 			}
 		} else {
 			// No runtime attempt (e.g. runtime updates disabled): reload persists the new servers.
-			reload.Instance().SetReload("[onlyServersUpdated] [reload needed] - backend %s", backend.Name)
+			c.reload.SetReload("[onlyServersUpdated] [reload needed] - backend %s", backend.Name)
 		}
 	} else if backendChanged { //  backendChanged = false => only metadata changed. no need to reload.
-		reload.Instance().SetReload("Backend upserted %s", backend.Name)
+		c.reload.SetReload("Backend upserted %s", backend.Name)
 	}
 
 	return nil

@@ -18,7 +18,6 @@ import (
 	"log/slog"
 
 	"github.com/haproxytech/client-native/v6/models"
-	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 )
 
@@ -39,7 +38,7 @@ func (c *clientNative) FrontendCreate(frontend models.Frontend) error {
 			return err
 		}
 	}
-	reload.Instance().SetReload("Frontend upserted %s", frontend.Name)
+	c.reload.SetReload("Frontend upserted %s", frontend.Name)
 
 	return nil
 }
@@ -61,7 +60,7 @@ func (c *clientNative) FrontendDelete(frontendName string) error {
 		return err
 	}
 
-	reload.Instance().SetReload("Frontend deleted %s", frontendName)
+	c.reload.SetReload("Frontend deleted %s", frontendName)
 
 	return nil
 }
@@ -107,7 +106,7 @@ func (c *clientNative) FrontendEdit(frontend models.Frontend) error {
 		return err
 	}
 
-	reload.Instance().SetReload("Frontend upserted %s", frontend.Name)
+	c.reload.SetReload("Frontend upserted %s", frontend.Name)
 
 	return nil
 }
