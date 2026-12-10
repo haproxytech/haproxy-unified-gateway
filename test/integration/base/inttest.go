@@ -276,6 +276,10 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	p := process.New(params, haproxyClient, gateconfig.Logger)
 	p.SetAPI(haproxyClient)
 	mapsStorage := storage.NewMapsStorage(gateconfig.Logger, gateconfig.HaproxyParams.MapsDir, storage.StructureTypeMapsDefault)
+	certificateStorage, err := storage.NewCertificateStorage(gateconfig.Logger,
+		gateconfig.HaproxyParams.StoreCertificateStructureType, gateconfig.HaproxyParams.LinkID,
+		gateconfig.HaproxyParams.CertsDir, gateconfig.HaproxyParams.CertListDir)
+	g.Expect(err).ToNot(gomega.HaveOccurred())
 
 	// // ----------------
 	// // Start Haproxy App manager
@@ -286,7 +290,8 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 		haproxyClient, p,
 		params,
 		gateconfig.Logger,
-		mapsStorage)
+		mapsStorage,
+		certificateStorage)
 	if err != nil {
 		panic(err)
 	}
@@ -298,7 +303,7 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	test.HaproxyClient = haproxyAppManager.HaproxyClient()
 	test.appManager = haproxyAppManager
 
-	err = gate.Add(test.Ctx, gateconfig, haproxyClient, mgr, mapsStorage)
+	err = gate.Add(test.Ctx, gateconfig, haproxyClient, mgr, mapsStorage, certificateStorage)
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 
 	go func() {

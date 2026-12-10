@@ -30,21 +30,14 @@ import (
 var _ Builder = &CertificateBuilderImpl{}
 
 type CertificateBuilderImpl struct {
+	// certStorage computes the certificate and crt-list payload: file paths and
+	// content. It writes nothing here; the applier owns delivery.
 	certStorage storage.CertificateStorage
 	*ControllerStore
-	// storeCertificatesOnDisk is a flag that indicates to the gate library to store certificates on disk
-	storeCertificateOnDisk bool
-	// try to perform runtime update of haproxy using runtime socket
-	runtimeUpdateHaproxy bool
 }
 
-func NewCertificateBuilder(controllerStore *ControllerStore, storeCertOnDisk, runtimeUpdate bool, certStorage storage.CertificateStorage) Builder {
-	return &CertificateBuilderImpl{
-		ControllerStore:        controllerStore,
-		storeCertificateOnDisk: storeCertOnDisk,
-		certStorage:            certStorage,
-		runtimeUpdateHaproxy:   runtimeUpdate,
-	}
+func NewCertificateBuilder(controllerStore *ControllerStore, certStorage storage.CertificateStorage) Builder {
+	return &CertificateBuilderImpl{ControllerStore: controllerStore, certStorage: certStorage}
 }
 
 // --------------------
@@ -53,19 +46,11 @@ func NewCertificateBuilder(controllerStore *ControllerStore, storeCertOnDisk, ru
 
 // --------------------
 
+// ComputeTreeUpdates only describes what changed. Writing the files and pushing
+// them to the runtime belongs to the applier: a Gate library embedded elsewhere
+// must not touch either.
 func (b *CertificateBuilderImpl) ComputeTreeUpdates() {
 	b.computeCertificateDiffs()
-	if b.storeCertificateOnDisk {
-		b.ensureCertificatesStorage()
-		err := b.certStorage.DeleteEmptyCertsDir()
-		if err != nil {
-			b.Logger.LogAttrs(context.Background(), slog.LevelError, "error deleting empty cert dirs",
-				logging.LogAttrError(err))
-		}
-	}
-	if b.runtimeUpdateHaproxy {
-		b.runtimeUpdates()
-	}
 }
 
 func (*CertificateBuilderImpl) CleanTreeUpdates() {
@@ -90,39 +75,6 @@ func (b *CertificateBuilderImpl) computeCertificateDiffs() {
 
 	// crt-list
 	b.handleCrtList(currentSecretsReferenced)
-}
-
-func (b *CertificateBuilderImpl) ensureCertificatesStorage() {
-	// ---------------
-	// Write them on disk
-	certUpdates := b.ControllerStore.CertUpdates
-	crtListUpdates := b.ControllerStore.CrtListUpdates
-	// ------------
-	// cert
-	for _, certData := range certUpdates.Created {
-		_ = b.certStorage.WriteOnDisk(certData)
-	}
-	for _, certData := range certUpdates.Updated {
-		_ = b.certStorage.WriteOnDisk(certData)
-	}
-	for _, certData := range certUpdates.Deleted {
-		_ = b.certStorage.DeleteFromDisk(certData)
-	}
-
-	// -------------
-	// crt-list
-	for _, crtListData := range crtListUpdates.Created {
-		_ = b.certStorage.WriteCrtListOnDisk(crtListData)
-	}
-	for _, crtListData := range crtListUpdates.Updated {
-		_ = b.certStorage.WriteCrtListOnDisk(crtListData)
-	}
-	for _, crtListData := range crtListUpdates.Deleted {
-		_ = b.certStorage.DeleteCrtListFromDisk(crtListData)
-	}
-}
-
-func (*CertificateBuilderImpl) runtimeUpdates() {
 }
 
 // -----------

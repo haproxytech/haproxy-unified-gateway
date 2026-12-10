@@ -79,7 +79,7 @@ func New(options config.GateConfigOptions) (Controller, error) {
 	return ctrl, nil
 }
 
-func (c *Controller) Run(ctx context.Context, wg *sync.WaitGroup, mapsStorage storage.MapsStorage) error {
+func (c *Controller) Run(ctx context.Context, wg *sync.WaitGroup, mapsStorage storage.MapsStorage, certificateStorage storage.CertificateStorage) error {
 	wg.Add(1)
 	defer wg.Done()
 
@@ -88,7 +88,7 @@ func (c *Controller) Run(ctx context.Context, wg *sync.WaitGroup, mapsStorage st
 		return fmt.Errorf("cannot build runtime manager: %w", err)
 	}
 
-	if err := Add(ctx, c.Configuration, c.HaproxyClient, mgr, mapsStorage); err != nil {
+	if err := Add(ctx, c.Configuration, c.HaproxyClient, mgr, mapsStorage, certificateStorage); err != nil {
 		return err
 	}
 
@@ -105,6 +105,7 @@ func Add(
 	haproxyClient hapi.HAProxyClient,
 	mgr manager.Manager,
 	mapsStorage storage.MapsStorage,
+	certificateStorage storage.CertificateStorage,
 ) error {
 	// Check if the controller configuration is valid
 	if err := cfg.Check(); err != nil {
@@ -136,15 +137,6 @@ func Add(
 		GlobalCRs:       make(map[types.NamespacedName]*v3.Global),
 		DefaultsCRs:     make(map[types.NamespacedName]*v3.Defaults),
 		Updates:         store.NewClusterUpdates(),
-	}
-
-	var certificateStorage storage.CertificateStorage
-	var err error
-
-	certificateStorage, err = storage.NewCertificateStorage(cfg.Logger, cfg.HaproxyParams.StoreCertificateStructureType, cfg.HaproxyParams.LinkID, cfg.HaproxyParams.CertsDir,
-		cfg.HaproxyParams.CertListDir)
-	if err != nil {
-		return err
 	}
 
 	gateTreeConfig := handler.GateTreeConfig{
