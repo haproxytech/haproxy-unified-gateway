@@ -14,7 +14,6 @@
 package handler
 
 import (
-	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 )
 
@@ -189,8 +188,6 @@ func (b *GateTreeBuilder) buildGateTree() {
 }
 
 func (b *GateTreeBuilder) startBuild() {
-	// reloadMgr reset
-	reload.Instance().Reset()
 	// --------------
 	// Clean TreeUpdates
 	// --------------

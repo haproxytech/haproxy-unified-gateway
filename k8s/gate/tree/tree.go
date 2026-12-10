@@ -71,8 +71,9 @@ type GateTree struct {
 	// ListenerSets holds the ListenerSets of the cluster. Their listeners are not
 	// here: each is contributed to the merged list of its parent Gateway.
 	ListenerSets map[types.NamespacedName]*ListenerSet
-	// mu protects concurrent access to gateway listener conditions, which may
-	// be written by the feedback path (processResultFromDiffApplication) from a separate goroutine.
+	// mu protects the listener conditions: the batch goroutine writes them in
+	// drainApplyResults, while the status updater reads them under RLockFeedbackView.
+	// Batches are serialized, so there is one writer at a time.
 	mu sync.RWMutex
 }
 
