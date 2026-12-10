@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
+	mapstorage "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -134,6 +135,7 @@ func merge(base, incoming diffs.HaproxyConfDiffs, applied appliedSections) diffs
 		base.VirtualListenerNamesWithFrontendPolicy, incoming.VirtualListenerNamesWithFrontendPolicy)
 	merged.FrontendPolicyGenerations = latestGenerations(
 		base.FrontendPolicyGenerations, incoming.FrontendPolicyGenerations)
+	merged.Maps = mergeMaps(base.Maps, incoming.Maps)
 
 	return merged
 }
@@ -211,6 +213,19 @@ func mergeSections[V any](
 	return created, updated, deleted
 }
 
+// mergeMaps is a whole-value replacement per map file: the newest snapshot for a
+// path wins, and every other file of either set is kept. Gate reset its map
+// state when it sent the set, so dropping one here would lose it for good.
+func mergeMaps(base, incoming map[string]*mapstorage.MapFileState) map[string]*mapstorage.MapFileState {
+	if len(base) == 0 && len(incoming) == 0 {
+		return nil
+	}
+	merged := make(map[string]*mapstorage.MapFileState, len(base)+len(incoming))
+	maps.Copy(merged, base)
+	maps.Copy(merged, incoming)
+	return merged
+}
+
 func copyMap[V any](m map[string]V) map[string]V {
 	copied := make(map[string]V, len(m))
 	maps.Copy(copied, m)
@@ -265,7 +280,11 @@ type applyLoop struct {
 	// beforeAttempt runs before every attempt; the applier resets its reload
 	// recorder here so a reason from a failed attempt cannot leak into the next.
 	beforeAttempt func()
-	fingerprint   string
+	// afterIdle runs on the worker when the queue is empty and the loop wakes
+	// without a set (the pending-removal timer). Keeping this work on the worker
+	// serialises it with every apply and reload.
+	afterIdle   func()
+	fingerprint string
 
 	attempts      int
 	suspendAfter  int
@@ -330,6 +349,23 @@ func (l *applyLoop) idle() bool {
 	return l.inFlight == nil && l.pending == nil
 }
 
+// mergePendingLocked folds a set that arrived while the in-flight one was
+// failing into the attempt and gives it a fresh budget. Without this, a
+// correction that lands inside the retry window waits behind a set that will
+// never succeed. Called with l.mu held.
+func (l *applyLoop) mergePendingLocked() bool {
+	if l.pending == nil {
+		return false
+	}
+	merged := merge(*l.inFlight, *l.pending, l.applied)
+	l.inFlight = &merged
+	l.pending = nil
+	l.attempts = 0
+	l.fingerprint = ""
+	l.suspendedUntil = time.Time{}
+	return true
+}
+
 // waitForIdle blocks until the queue is drained and no apply is in flight. It is
 // the test-facing replacement for "the batch returned, so it was applied".
 func (l *applyLoop) waitForIdle(ctx context.Context) error {
@@ -356,6 +392,9 @@ func (l *applyLoop) run(ctx context.Context) {
 			if !l.wait(ctx, 0) {
 				return
 			}
+			if l.afterIdle != nil {
+				l.afterIdle()
+			}
 			continue
 		}
 		if l.suspendedLocked() {
@@ -367,9 +406,12 @@ func (l *applyLoop) run(ctx context.Context) {
 				}
 				continue
 			}
-			// The retry interval elapsed: try once more with a fresh budget.
-			l.attempts = 0
-			l.suspendedUntil = time.Time{}
+			// The retry interval elapsed: try once more, folding in any set that
+			// arrived meanwhile (a correction is input the failed attempt missed).
+			if !l.mergePendingLocked() {
+				l.attempts = 0
+				l.suspendedUntil = time.Time{}
+			}
 		}
 		set := *l.inFlight
 		l.mu.Unlock()
@@ -399,6 +441,12 @@ func (l *applyLoop) run(ctx context.Context) {
 			l.fingerprint = fingerprint
 			l.attempts = 1
 		}
+		// A set that arrived during the failed attempt is the correction it was
+		// waiting for: try it before spending the budget on the same input.
+		if l.mergePendingLocked() {
+			l.mu.Unlock()
+			continue
+		}
 		if l.attempts >= l.suspendAfter {
 			l.suspendedUntil = l.now().Add(l.retryInterval)
 			l.mu.Unlock()
@@ -410,6 +458,15 @@ func (l *applyLoop) run(ctx context.Context) {
 		if !l.wait(ctx, delay) {
 			return
 		}
+	}
+}
+
+// wakeUp pings the worker without a set: the pending-removal timer uses it so
+// the retry and any forced reload run on the worker goroutine.
+func (l *applyLoop) wakeUp() {
+	select {
+	case l.wake <- struct{}{}:
+	default:
 	}
 }
 

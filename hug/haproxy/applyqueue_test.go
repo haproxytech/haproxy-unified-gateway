@@ -15,10 +15,12 @@
 package haproxy
 
 import (
+	"log/slog"
 	"testing"
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
@@ -126,4 +128,29 @@ func TestMergeKeepsTheNewestBackendContent(t *testing.T) {
 	incoming.Created.Backends["be"] = &models.Backend{Name: "be", Mode: "http"}
 	got = merge(base, incoming, applied)
 	require.Equal(t, "http", got.Updated.Backends["be"].Mode, "a committed backend is updated, not created")
+}
+
+// A set waiting behind an in-flight apply must keep its map payload: Gate has
+// already reset its map state, so a dropped snapshot is never re-emitted.
+func TestMergeKeepsTheMapPayload(t *testing.T) {
+	applied := appliedSections{}
+	base := emptyDiffs()
+	base.Maps = map[string]*maps.MapFileState{
+		"/maps/first.map": maps.NewMapFileState("/maps", "first.map", slog.New(slog.DiscardHandler)),
+	}
+	incoming := emptyDiffs()
+	incoming.Maps = map[string]*maps.MapFileState{
+		"/maps/second.map": maps.NewMapFileState("/maps", "second.map", slog.New(slog.DiscardHandler)),
+	}
+
+	got := merge(base, incoming, applied)
+	require.Contains(t, got.Maps, "/maps/first.map")
+	require.Contains(t, got.Maps, "/maps/second.map")
+
+	// The newest content for the same path wins.
+	newest := maps.NewMapFileState("/maps", "first.map", slog.New(slog.DiscardHandler))
+	newest.PlainValues = true
+	incoming.Maps["/maps/first.map"] = newest
+	got = merge(base, incoming, applied)
+	require.True(t, got.Maps["/maps/first.map"].PlainValues, "the incoming snapshot must replace the base one")
 }

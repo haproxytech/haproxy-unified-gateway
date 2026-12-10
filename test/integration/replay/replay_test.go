@@ -63,7 +63,8 @@ func (s *ReplaySuite) Test_Replay_CorrectionAfterARefusedConfiguration() {
 	rejectedTransactionsBefore := s.rejectedTransactions()
 
 	s.CreateFixturesInNamespace(fixturePath, hugConfNamespace, []string{"defaults-refused.yaml"})
-	s.WaitForApplyIdle()
+	// The refused apply never reaches idle: it retries and suspends. The
+	// Eventually assertions below are the convergence check, not an idle wait.
 	defer s.CleanupFixturesInNamespace(fixturePath, hugConfNamespace, []string{"defaults-corrected.yaml"})
 
 	// The refused cycle is rejected before the file is written: nothing of it may
