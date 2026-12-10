@@ -47,19 +47,57 @@ func (b *RouteMgrImpl) buildMapSnapshots() map[string]*maps.MapFileState {
 	snapshots := make(map[string]*maps.MapFileState)
 	for _, mapFiles := range b.topManager.params.mapsStorage.GetMaps() {
 		for _, mapFile := range mapFiles {
-			if !mapFileNeedsDelivery(mapFile, b.topManager.params.StoreMapsOnDisk) {
+			if !mapFileNeedsDelivery(mapFile, b.topManager.params.StoreMapsOnDisk, b.topManager.logger) {
 				continue
 			}
 			snapshots[mapFile.Path.FullPath()] = mapFile.Clone()
 		}
 	}
+	if !b.topManager.params.StoreMapsOnDisk {
+		return snapshots
+	}
+	// A frontend this set creates or updates must find every map file the
+	// configuration loads for it, including the empty placeholders no route
+	// touched. An earlier set may have removed the directory of a frontend whose
+	// name this one reuses, and the commit would then refuse a missing pattern
+	// file. The getters create the states the storage no longer holds.
+	declared := make(map[string]struct{},
+		len(b.topManager.configuration.diffs.Created.Frontends)+len(b.topManager.configuration.diffs.Updated.Frontends))
+	for frontendName := range b.topManager.configuration.diffs.Created.Frontends {
+		declared[frontendName] = struct{}{}
+	}
+	for frontendName := range b.topManager.configuration.diffs.Updated.Frontends {
+		declared[frontendName] = struct{}{}
+	}
+	for frontendName := range declared {
+		b.addFrontendMapSnapshots(snapshots, frontendName)
+	}
 	return snapshots
+}
+
+func (b *RouteMgrImpl) addFrontendMapSnapshots(snapshots map[string]*maps.MapFileState, frontendName string) {
+	mapsStorage := b.topManager.params.mapsStorage
+	for _, mapFile := range []*maps.MapFileState{
+		mapsStorage.GetPathExactMapFile(frontendName),
+		mapsStorage.GetPathPrefixMapFile(frontendName),
+		mapsStorage.GetPathRegexMapFile(frontendName),
+		mapsStorage.GetSniMapFile(frontendName),
+		mapsStorage.GetTCPRouteMapFile(frontendName),
+		mapsStorage.GetListenerExactMatchMapFile(frontendName),
+		mapsStorage.GetListenerWildcardMatchMapFile(frontendName),
+		mapsStorage.GetListenerRouteExactMatchMapFile(frontendName),
+		mapsStorage.GetListenerRouteWildcardMatchMapFile(frontendName),
+	} {
+		if mapFile != nil {
+			snapshots[mapFile.Path.FullPath()] = mapFile.Clone()
+		}
+	}
 }
 
 // mapFileNeedsDelivery reports whether the applier must see this file: it changed,
 // or it does not exist yet. The configuration references every map at load time,
 // including the empty ones, so a missing placeholder must be written too.
-func mapFileNeedsDelivery(mapFile *maps.MapFileState, storeOnDisk bool) bool {
+func mapFileNeedsDelivery(mapFile *maps.MapFileState, storeOnDisk bool, logger *slog.Logger) bool {
 	if hasPendingMapDiff(mapFile) {
 		return true
 	}
@@ -67,6 +105,13 @@ func mapFileNeedsDelivery(mapFile *maps.MapFileState, storeOnDisk bool) bool {
 		return false
 	}
 	_, err := os.Stat(mapFile.Path.FullPath())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		logger.LogAttrs(context.Background(), slog.LevelWarn,
+			"cannot stat a map file, delivering it",
+			logging.LogAttrMapFilePath(mapFile.Path.FileName),
+			logging.LogAttrError(err))
+		return true
+	}
 	return errors.Is(err, fs.ErrNotExist)
 }
 

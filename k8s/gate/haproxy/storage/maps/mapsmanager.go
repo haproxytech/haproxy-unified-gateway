@@ -17,7 +17,9 @@ package maps
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -249,7 +251,6 @@ const (
 	Empty  Operation = ""
 )
 
-// EntryValue represents all the information necessary to compute the desired state for a given key in the map file
 // Clone returns a snapshot that does not alias this state. The applier keeps the
 // snapshot across retries while Gate keeps computing on the original.
 func (m *MapFileState) Clone() *MapFileState {
@@ -311,6 +312,7 @@ func (m *MapFileState) Clone() *MapFileState {
 	return clone
 }
 
+// EntryValue represents all the information necessary to compute the desired state for a given key in the map file.
 type EntryValue struct {
 	// IntentsByBackendByResouceOrigin map[ResourceOrigin]*IntentValue
 	// in the following lines:
@@ -588,40 +590,25 @@ func (m *MapFileState) ApplyDesiredBackends(
 	)
 }
 
-// WriteOnDiskIfChanged writes the MapFileState to disk if there are any differences between the desired state and the current state.
-// It iterates over the entries in the map file state and checks if there are any differences between the desired state and the current state.
-// If there are differences, it writes the desired state to disk in the format "key value\n"
+// WriteOnDiskIfChanged converges the file on disk to the desired state: it
+// rewrites it when the rendered content differs, and creates the empty
+// placeholder the configuration references. Comparing the content rather than
+// only the diff makes a delivered file self-healing: a stale file left by a
+// failed removal, or by a frontend re-created after its directory was removed,
+// is repaired even though the cycle has no pending diff for it.
 func (m *MapFileState) WriteOnDiskIfChanged() error {
 	dir := filepath.Dir(m.Path.FullPath())
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
 
-	// The map file must exist on disk even when empty, because the HAProxy
-	// configuration references it at load time. Create an empty placeholder
-	// on first sync if it is missing.
-	if _, err := os.Stat(m.Path.FullPath()); os.IsNotExist(err) {
-		placeholder, err := os.Create(m.Path.FullPath())
-		if err != nil {
-			return err
-		}
-		if err := placeholder.Close(); err != nil {
-			return err
-		}
-	}
-
-	var hasDiff bool
-	for _, entryValue := range m.Entries {
-		hasDiff = hasDiff || (len(entryValue.DiffValue) > 0)
-		if hasDiff {
-			break
-		}
-	}
-
-	if !hasDiff {
+	content := m.RenderContent()
+	current, err := os.ReadFile(m.Path.FullPath())
+	if err == nil && bytes.Equal(current, content) {
 		return nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
 	m.logger.LogAttrs(
@@ -632,7 +619,7 @@ func (m *MapFileState) WriteOnDiskIfChanged() error {
 	)
 
 	// Written aside and renamed: HAProxy must never load a half-written map.
-	return writeMapAtomically(dir, m.Path.FullPath(), m.RenderContent())
+	return writeMapAtomically(dir, m.Path.FullPath(), content)
 }
 
 // RenderContent renders the whole map file from the desired state. The write path
