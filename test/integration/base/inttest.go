@@ -17,6 +17,7 @@ package base
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -89,6 +90,7 @@ type IntTest struct {
 	RuntimeClient     runtime.Runtime
 	HaproxyClient     hapapi.HAProxyClient
 	appManager        haproxymgr.AppManager
+	idleWaiter        haproxymgr.ApplyIdleWaiter
 	TestEnv           *envtest.Environment
 	cancel            context.CancelFunc
 	mgrStopped        chan struct{}
@@ -318,6 +320,9 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	haproxyAppManager.Run()
 	test.HaproxyClient = haproxyAppManager.HaproxyClient()
 	test.appManager = haproxyAppManager
+	if waiter, ok := haproxyAppManager.(haproxymgr.ApplyIdleWaiter); ok {
+		test.idleWaiter = waiter
+	}
 
 	err = gate.Add(test.Ctx, gateconfig, mgr, mapsStorage, certificateStorage)
 	g.Expect(err).ToNot(gomega.HaveOccurred())
@@ -335,7 +340,10 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 // reads a file the applier writes must call it instead of assuming the batch
 // that produced the change has already been applied.
 func (test *IntTest) WaitForApplyIdle(ctx context.Context) error {
-	return test.appManager.WaitForApplyIdle(ctx)
+	if test.idleWaiter == nil {
+		return errors.New("the applier does not expose an idle signal")
+	}
+	return test.idleWaiter.WaitForApplyIdle(ctx)
 }
 
 func (test *IntTest) StopTestEnv(t *testing.T) {
