@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/haproxytech/client-native/v6/models"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
@@ -226,5 +228,33 @@ func TestMapOnlyDiffSetIsNotEmpty(t *testing.T) {
 	}
 	if d.IsConfigEmpty() {
 		t.Fatal("a map-only diff set was reported empty and would never be sent")
+	}
+}
+
+// The channel is the only interface between Gate and an external applier:
+// everything HUG used to apply itself must travel in the set.
+func TestDiffPayloadCarriesEveryItem(t *testing.T) {
+	state := maps.NewMapFileState("/maps", "path_exact.map", slog.New(slog.DiscardHandler))
+	d := HaproxyConfDiffs{
+		Created: structured.NewStructuredConf(),
+		Updated: structured.NewStructuredConf(),
+		Deleted: structured.NewStructuredConf(),
+		Maps:    map[string]*maps.MapFileState{state.Path.FullPath(): state},
+	}
+	d.Created.Certs["cert.pem"] = certificate.NewCertificateData(
+		fileutils.FilePath{Dir: "/certs", FileName: "cert.pem"}, []byte("pem"))
+	d.Created.CrtLists["list"] = certificate.NewCrtListData(
+		fileutils.FilePath{Dir: "/certs", FileName: "list"}, []string{"/certs/cert.pem"})
+	server := models.Server{Name: "srv", Address: "10.0.0.1"}
+	d.Updated.Backends["be"] = &models.Backend{Name: "be", Servers: map[string]models.Server{"srv": server}}
+
+	if d.IsConfigEmpty() {
+		t.Fatal("a set carrying maps, certificates, crt-lists and servers was reported empty")
+	}
+	if len(d.Maps) != 1 || len(d.Created.Certs) != 1 || len(d.Created.CrtLists) != 1 {
+		t.Fatal("an item does not travel in the payload")
+	}
+	if got := d.Updated.Backends["be"].Servers["srv"]; got.Address != server.Address {
+		t.Fatalf("the desired server set does not travel in the backend section: %+v", got)
 	}
 }

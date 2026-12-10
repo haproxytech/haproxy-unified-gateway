@@ -71,7 +71,7 @@ func NewGateTreeBuilder(controllerStore *tree.ControllerStore, cfg GateTreeConfi
 
 	// --------------
 	// Certificate
-	certificateBuilder := tree.NewCertificateBuilder(controllerStore, cfg.StoreCertificateOnDisk, cfg.RuntimeUpdateHaproxy, cfg.CertificateStorage)
+	certificateBuilder := tree.NewCertificateBuilder(controllerStore, cfg.CertificateStorage)
 
 	// --------------
 	// Service

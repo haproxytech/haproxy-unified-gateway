@@ -80,8 +80,14 @@ func main() {
 	}
 	var wg sync.WaitGroup
 	mapsStorage := storage.NewMapsStorage(cntlr.Configuration.Logger, cntlr.Configuration.HaproxyParams.MapsDir, cntlr.Configuration.HaproxyParams.StoreMapsStructureType)
+	certificateStorage, err := storage.NewCertificateStorage(cntlr.Configuration.Logger,
+		cntlr.Configuration.HaproxyParams.StoreCertificateStructureType, cntlr.Configuration.HaproxyParams.LinkID,
+		cntlr.Configuration.HaproxyParams.CertsDir, cntlr.Configuration.HaproxyParams.CertListDir)
+	if err != nil {
+		panic(err)
+	}
 
-	haproxyAppManager, err := startHaproxyAppManager(ctx, &wg, &cntlr, hugConfig, mapsStorage)
+	haproxyAppManager, err := startHaproxyAppManager(ctx, &wg, &cntlr, hugConfig, mapsStorage, certificateStorage)
 	if err != nil {
 		panic(err)
 	}
@@ -89,7 +95,7 @@ func main() {
 	// ----------------
 	// Start the controller
 	go func() {
-		err := cntlr.Run(ctx, &wg, mapsStorage)
+		err := cntlr.Run(ctx, &wg, mapsStorage, certificateStorage)
 		if err != nil {
 			panic(err)
 		}
@@ -118,6 +124,7 @@ func main() {
 func startHaproxyAppManager(
 	ctx context.Context, wg *sync.WaitGroup, cntlr *controller.Controller,
 	hugConfig hugconfig.HUGConfig, mapsStorage storage.MapsStorage,
+	certificateStorage storage.CertificateStorage,
 ) (haproxymgr.AppManager, error) {
 	gateconfig := cntlr.Configuration
 	applierReload := reload.NewRecorder(gateconfig.Logger)
@@ -144,7 +151,7 @@ func startHaproxyAppManager(
 	p.SetAPI(haproxyClient)
 
 	appManager, err := haproxymgr.NewAppManager(ctx, wg, gateconfig.TransferHaproxyConfChannel, applyResultsCh,
-		gateconfig.InitialStructuredHaproxyConf, haproxyClient, p, params, gateconfig.Logger, mapsStorage)
+		gateconfig.InitialStructuredHaproxyConf, haproxyClient, p, params, gateconfig.Logger, mapsStorage, certificateStorage)
 	if err != nil {
 		return nil, err
 	}
