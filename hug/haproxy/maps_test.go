@@ -143,7 +143,7 @@ func TestRawMapCommand(t *testing.T) {
 // routes sharing its batch.
 func TestSyncMapFileAccumulatesErrors(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := &AppManagerImpl{logger: logger}
+	mgr := newTestManager(t, testManagerConfig{logger: logger})
 	one := int32(1)
 	entries := map[maps.EntryKey]*maps.EntryValue{}
 	for _, hostname := range []string{"l1/a", "l1/b", "l1/c"} {
@@ -213,11 +213,9 @@ func TestApplyMapsOnDiskHappensBeforeCommit(t *testing.T) {
 		},
 	}
 	client := &mapOrderClient{checkedPath: state.Path.FullPath(), commitErr: errors.New("refused")}
-	manager := &AppManagerImpl{
-		client: client, process: &noReloadProcess{}, logger: logger,
-		params: params.Params{StoreMapsOnDisk: true},
-		reload: reload.NewRecorder(logger), frontendsPendingMapsRemoval: map[string]struct{}{},
-	}
+	manager := newTestManager(t, testManagerConfig{
+		client: client, logger: logger, params: params.Params{StoreMapsOnDisk: true},
+	})
 	changes := diffs.HaproxyConfDiffs{
 		Created: structured.NewStructuredConf(), Updated: structured.NewStructuredConf(),
 		Deleted: structured.NewStructuredConf(),
@@ -247,10 +245,9 @@ func TestDeletedFrontendMapsRemovedOnlyAfterCommit(t *testing.T) {
 	deletion.Deleted.Frontends[frontendName] = &models.Frontend{Name: frontendName}
 
 	client := &mapOrderClient{commitErr: errors.New("refused")}
-	manager := &AppManagerImpl{
-		client: client, process: &noReloadProcess{}, mapsStorage: mapsStorage, logger: logger,
-		reload: reload.NewRecorder(logger), frontendsPendingMapsRemoval: map[string]struct{}{},
-	}
+	manager := newTestManager(t, testManagerConfig{
+		client: client, mapsStorage: mapsStorage, logger: logger,
+	})
 
 	require.Error(t, manager.applyCfgUpdates(deletion))
 	require.DirExists(t, frontendMapsDir, "a refused commit must keep the maps of the frontend it still declares")
@@ -273,7 +270,7 @@ func TestApplyMapsOnDiskHonoursTheStoreFlag(t *testing.T) {
 			"be": {WeightedValue: maps.WeightedValue{ValueName: "be", Weight: &one}, Operation: maps.Update},
 		},
 	}
-	manager := &AppManagerImpl{logger: logger, params: params.Params{StoreMapsOnDisk: false}}
+	manager := newTestManager(t, testManagerConfig{logger: logger, params: params.Params{StoreMapsOnDisk: false}})
 
 	require.NoError(t, manager.applyMapsOnDisk(map[string]*maps.MapFileState{state.Path.FullPath(): state}))
 	require.NoFileExists(t, state.Path.FullPath())
@@ -284,8 +281,37 @@ func TestSyncMapsToRuntimeHonoursTheRuntimeFlag(t *testing.T) {
 	snapshots := map[string]*maps.MapFileState{state.Path.FullPath(): state}
 
 	// A nil client would panic if the flag were ignored.
-	manager := &AppManagerImpl{params: params.Params{RuntimeUpdateHaproxy: false}}
+	manager := newTestManager(t, testManagerConfig{params: params.Params{RuntimeUpdateHaproxy: false}})
 	require.NoError(t, manager.syncMapsToRuntime(snapshots))
+}
+
+// The map IDs come from one show maps. A failure there must fail the pass so the
+// caller reloads; returning nil would report the payload delivered while no
+// entry was pushed.
+type showFailingMapRuntime struct{ execs int }
+
+func (*showFailingMapRuntime) ShowMaps() (models.Maps, error) {
+	return nil, errors.New("socket unavailable")
+}
+
+func (f *showFailingMapRuntime) ExecuteRaw(string) (string, error) {
+	f.execs++
+	return "", nil
+}
+
+func TestSyncMapsToRuntimeFailsWhenShowMapsFails(t *testing.T) {
+	state := maps.NewMapFileState(t.TempDir(), "path_exact.map", slog.New(slog.DiscardHandler))
+	one := int32(1)
+	state.Entries[maps.EntryKey{Hostname: "a.example"}] = &maps.EntryValue{
+		DesiredValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
+	}
+	runtime := &showFailingMapRuntime{}
+	manager := newTestManager(t, testManagerConfig{
+		params: params.Params{RuntimeUpdateHaproxy: true}, mapRuntime: runtime,
+	})
+
+	require.Error(t, manager.syncMapsToRuntime(map[string]*maps.MapFileState{state.Path.FullPath(): state}))
+	require.Zero(t, runtime.execs, "no entry is pushed without the map IDs")
 }
 
 // A failed runtime map push is an optimization failure, not an apply failure:
@@ -345,12 +371,10 @@ func TestAFailedMapPushFallsBackToAReload(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	recorder := reload.NewRecorder(logger)
 	process := &reloadRecordingProcess{}
-	manager := &AppManagerImpl{
+	manager := newTestManager(t, testManagerConfig{
 		client: &mapPushTestClient{}, process: process, logger: logger, reload: recorder,
-		params:                params.Params{RuntimeUpdateHaproxy: true},
-		mapRuntimeOverride:    &failingMapRuntime{},
-		pendingServerRemovals: map[string]map[string]struct{}{},
-	}
+		params: params.Params{RuntimeUpdateHaproxy: true}, mapRuntime: &failingMapRuntime{},
+	})
 	changes, _ := mapPushSet()
 
 	require.NoError(t, manager.applyCfgUpdates(changes),
@@ -361,11 +385,11 @@ func TestAFailedMapPushFallsBackToAReload(t *testing.T) {
 
 func TestAFailedMapPushAndFailedReloadFailsTheAttempt(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
-	manager := &AppManagerImpl{
+	manager := newTestManager(t, testManagerConfig{
 		client: &mapPushTestClient{}, process: &failingReloadProcess{}, logger: logger,
 		reload: reload.NewRecorder(logger), params: params.Params{RuntimeUpdateHaproxy: true},
-		mapRuntimeOverride: &failingMapRuntime{}, pendingServerRemovals: map[string]map[string]struct{}{},
-	}
+		mapRuntime: &failingMapRuntime{},
+	})
 	changes, _ := mapPushSet()
 
 	require.Error(t, manager.applyCfgUpdates(changes),

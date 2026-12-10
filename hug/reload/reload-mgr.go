@@ -16,15 +16,8 @@ package reload
 import (
 	"context"
 	"log/slog"
-	"sync"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
-)
-
-// The singleton instance
-var (
-	rlm  *reloadMgr
-	once sync.Once
 )
 
 type dynamicUpdateServerState struct {
@@ -32,9 +25,9 @@ type dynamicUpdateServerState struct {
 	failed    bool
 }
 
-// Recorder is the reload state one consumer owns. The Gate cycle and the
-// applier each hold their own: a reason set by one must never be read or reset
-// by the other.
+// Recorder is the reload state one consumer owns. The applier holds its own; a
+// reason set by one consumer must never be read or reset by another, so there is
+// deliberately no shared instance.
 type Recorder interface {
 	SetReload(reason string, args ...any)
 	NeedReload() bool
@@ -47,10 +40,9 @@ type Recorder interface {
 	DynamicUpdateServerStateFailed() bool
 }
 
-var _ Recorder = (*reloadMgr)(nil)
+var _ Recorder = (*recorder)(nil)
 
-// The singleton type
-type reloadMgr struct {
+type recorder struct {
 	logger *slog.Logger
 	reload bool
 	// reloadFailed records the outcome of the last reload attempt: a configuration
@@ -61,100 +53,88 @@ type reloadMgr struct {
 	dynamicUpdateServerState dynamicUpdateServerState
 }
 
-// NewRecorder returns an independent recorder. Unlike Instance, it shares no
-// state with any other caller, so a concurrent consumer cannot reset or consume
-// the reasons another one recorded.
+// NewRecorder returns an independent recorder. It shares no state with any other
+// caller, so a concurrent consumer cannot reset or consume the reasons another
+// one recorded.
 func NewRecorder(logger *slog.Logger) Recorder {
-	return &reloadMgr{
+	return &recorder{
 		logger: logger.With(logging.LogAttrCategory(logging.LogCategoryReloadMgr)),
 	}
 }
 
-// Instance returns the singleton instance.
-func Instance() *reloadMgr {
-	once.Do(func() {
-		rlm = &reloadMgr{} // Initialization logic
-	})
-	return rlm
-}
-
-func (rlm *reloadMgr) SetLogger(logger *slog.Logger) {
-	rlm.logger = logger.With(logging.LogAttrCategory(logging.LogCategoryReloadMgr))
-}
-
-func (rlm *reloadMgr) SetReload(reason string, args ...any) {
-	rlm.reload = true
-	if !rlm.validReason(reason) {
+func (r *recorder) SetReload(reason string, args ...any) {
+	r.reload = true
+	if !r.validReason(reason) {
 		return
 	}
-	if rlm.logger != nil {
-		rlm.logger.LogAttrs(context.WithValue(context.Background(), logging.CallerAdditionalSkipKey, 1), slog.LevelInfo,
+	if r.logger != nil {
+		r.logger.LogAttrs(context.WithValue(context.Background(), logging.CallerAdditionalSkipKey, 1), slog.LevelInfo,
 			"reload required",
-			logging.LogAttrReloadMgrAction(rlm.reload, reason, args...))
+			logging.LogAttrReloadMgrAction(r.reload, reason, args...))
 	}
 }
 
-func (rlm *reloadMgr) AttemptDynamicServerStateUpdate(reason string, args ...any) {
-	rlm.dynamicUpdateServerState.attempted = true
-	if !rlm.validReason(reason) {
+func (r *recorder) AttemptDynamicServerStateUpdate(reason string, args ...any) {
+	r.dynamicUpdateServerState.attempted = true
+	if !r.validReason(reason) {
 		return
 	}
-	if rlm.logger != nil {
-		rlm.logger.LogAttrs(context.WithValue(context.Background(), logging.CallerAdditionalSkipKey, 1), slog.LevelInfo,
+	if r.logger != nil {
+		r.logger.LogAttrs(context.WithValue(context.Background(), logging.CallerAdditionalSkipKey, 1), slog.LevelInfo,
 			"attempt dynamic update server state",
-			logging.LogAttrReloadMgrAction(rlm.reload, reason, args...))
+			logging.LogAttrReloadMgrAction(r.reload, reason, args...))
 	}
 }
 
-func (rlm *reloadMgr) SetDynamicServerStateUpdateFailure(reason string, args ...any) {
-	rlm.dynamicUpdateServerState.failed = true
-	if !rlm.validReason(reason) {
+func (r *recorder) SetDynamicServerStateUpdateFailure(reason string, args ...any) {
+	r.dynamicUpdateServerState.failed = true
+	if !r.validReason(reason) {
 		return
 	}
-	if rlm.logger != nil {
-		rlm.logger.LogAttrs(context.WithValue(context.Background(), logging.CallerAdditionalSkipKey, 1), slog.LevelInfo,
+	if r.logger != nil {
+		r.logger.LogAttrs(context.WithValue(context.Background(), logging.CallerAdditionalSkipKey, 1), slog.LevelInfo,
 			"dynamic update server state failed",
-			logging.LogAttrReloadMgrAction(rlm.reload, reason, args...))
+			logging.LogAttrReloadMgrAction(r.reload, reason, args...))
 	}
 }
 
-func (rlm *reloadMgr) Reset() {
-	if (rlm.reload || rlm.reloadFailed) && rlm.logger != nil {
-		rlm.logger.LogAttrs(
+func (r *recorder) Reset() {
+	if (r.reload || r.reloadFailed) && r.logger != nil {
+		r.logger.LogAttrs(
 			context.WithValue(context.Background(), logging.CallerAdditionalSkipKey, 1), slog.LevelInfo,
 			"reload reset",
 		)
 	}
-	rlm.reload = false
-	rlm.reloadFailed = false
-	rlm.dynamicUpdateServerState = dynamicUpdateServerState{}
+	r.reload = false
+	r.reloadFailed = false
+	r.dynamicUpdateServerState = dynamicUpdateServerState{}
 }
 
-func (rlm *reloadMgr) NeedReload() bool {
-	return rlm.reload
+func (r *recorder) NeedReload() bool {
+	return r.reload
 }
 
 // SetReloadFailure records that HAProxy refused the configuration that was just
 // committed.
-func (rlm *reloadMgr) SetReloadFailure() {
-	rlm.reloadFailed = true
+func (r *recorder) SetReloadFailure() {
+	r.reloadFailed = true
 }
 
 // ReloadFailed reports whether the last reload attempt was refused for a
 // configuration that was committed. It answers for the cycle that just ran: Reset
 // clears it before the next one.
-func (rlm *reloadMgr) ReloadFailed() bool {
-	return rlm.reloadFailed
+func (r *recorder) ReloadFailed() bool {
+	return r.reloadFailed
 }
 
-func (rlm *reloadMgr) DynamicUpdateServerStateFailed() bool {
-	return rlm.dynamicUpdateServerState.failed
+func (r *recorder) DynamicUpdateServerStateFailed() bool {
+	return r.dynamicUpdateServerState.failed
 }
 
-func (rlm *reloadMgr) DynamicUpdateServerStateAttempted() bool {
-	return rlm.dynamicUpdateServerState.attempted
+func (r *recorder) DynamicUpdateServerStateAttempted() bool {
+	return r.dynamicUpdateServerState.attempted
 }
 
-func (*reloadMgr) validReason(reason string) bool {
+func (*recorder) validReason(reason string) bool {
 	return reason != ""
 }

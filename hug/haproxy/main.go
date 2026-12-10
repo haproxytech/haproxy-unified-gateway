@@ -15,6 +15,7 @@ package haproxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -59,29 +60,34 @@ type AppManagerImpl struct {
 	mapsStorage storage.MapsStorage
 	certStorage storage.CertificateStorage
 	reload      reload.Recorder
-	// serverRuntimeOverride and mapRuntimeOverride let a test provide the
-	// runtime client.
-	serverRuntimeOverride serverRuntimeOps
-	mapRuntimeOverride    mapRuntimeOps
-	wg                    *sync.WaitGroup
-	logger                *slog.Logger
-	haproxyCfgCh          chan diffs.HaproxyConfDiffs
-	resultsCh             chan diffs.HaproxyConfResult
-	applyLoop             *applyLoop
+	// Runtime clients, fixed at construction: production uses the HAProxy
+	// client's runtime socket; a test injects a state machine.
+	serverRuntime serverRuntimeOps
+	mapRuntime    mapRuntimeOps
+	certRuntime   certRuntimeOps
+	wg            *sync.WaitGroup
+	logger        *slog.Logger
+	haproxyCfgCh  chan diffs.HaproxyConfDiffs
+	resultsCh     chan diffs.HaproxyConfResult
+	applyLoop     *applyLoop
 	// frontendsPendingMapsRemoval holds the frontends whose maps directory is
 	// waiting to be removed. A frontend is queued when a committed configuration no
 	// longer declares it, and stays queued while the removal fails: the diffs that
-	// carried the deletion are reset once applied, so nothing else would retry it.
+	// carried the deletion are reset as soon as the next cycle computes, so nothing
+	// else would retry it.
 	frontendsPendingMapsRemoval map[string]struct{}
 	pendingServerRemovals       map[string]map[string]struct{}
 	params                      params.Params
-	submissionID                atomic.Uint64
+	attemptID                   atomic.Uint64
 	// certMu serialises certificate runtime transactions: HAProxy accepts one at
 	// a time.
 	certMu sync.Mutex
 	// serverMu guards pendingServerRemovals: servers the committed configuration
 	// dropped whose runtime deletion was refused while connections drain.
 	serverMu sync.Mutex
+	// mapsRemovalMu guards frontendsPendingMapsRemoval: WaitForApplyIdle reads it
+	// from another goroutine while the worker mutates it.
+	mapsRemovalMu sync.Mutex
 }
 
 var _ AppManager = &AppManagerImpl{}
@@ -94,16 +100,45 @@ type AppManagerConfig struct {
 	Process            process.Process
 	MapsStorage        storage.MapsStorage
 	CertificateStorage storage.CertificateStorage
-	HaproxyCfgCh       chan diffs.HaproxyConfDiffs
-	ResultsCh          chan diffs.HaproxyConfResult
-	Logger             *slog.Logger
-	Params             params.Params
+	// Runtime clients, fixed at construction. Nil means the HAProxy client's
+	// runtime socket; tests inject fakes.
+	ServerRuntime serverRuntimeOps
+	MapRuntime    mapRuntimeOps
+	CertRuntime   certRuntimeOps
+	HaproxyCfgCh  chan diffs.HaproxyConfDiffs
+	ResultsCh     chan diffs.HaproxyConfResult
+	Logger        *slog.Logger
+	Params        params.Params
 }
 
 func NewAppManager(ctx context.Context, wg *sync.WaitGroup, cfg AppManagerConfig) (AppManager, error) {
-	mylogger := cfg.Logger.With(logging.LogAttrCategory(logging.LogCategoryApp))
+	switch {
+	case cfg.Logger == nil:
+		return nil, errors.New("applier: nil logger")
+	case cfg.HaproxyClient == nil:
+		return nil, errors.New("applier: nil HAProxy client")
+	case cfg.Process == nil:
+		return nil, errors.New("applier: nil process")
+	case cfg.HaproxyCfgCh == nil:
+		return nil, errors.New("applier: nil diff channel")
+	case cfg.ResultsCh == nil:
+		return nil, errors.New("applier: nil result channel")
+	}
 
-	reload.Instance().SetLogger(cfg.Logger)
+	serverRuntime := cfg.ServerRuntime
+	if serverRuntime == nil {
+		serverRuntime = cfg.HaproxyClient.RuntimeClient()
+	}
+	mapRuntime := cfg.MapRuntime
+	if mapRuntime == nil {
+		mapRuntime = cfg.HaproxyClient.RuntimeClient()
+	}
+	certRuntime := cfg.CertRuntime
+	if certRuntime == nil {
+		certRuntime = cfg.HaproxyClient.RuntimeClient()
+	}
+
+	mylogger := cfg.Logger.With(logging.LogAttrCategory(logging.LogCategoryApp))
 
 	manager := &AppManagerImpl{
 		client:                      cfg.HaproxyClient,
@@ -117,20 +152,23 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup, cfg AppManagerConfig
 		mapsStorage:                 cfg.MapsStorage,
 		certStorage:                 cfg.CertificateStorage,
 		reload:                      cfg.HaproxyClient.Recorder(),
+		serverRuntime:               serverRuntime,
+		mapRuntime:                  mapRuntime,
+		certRuntime:                 certRuntime,
 		frontendsPendingMapsRemoval: map[string]struct{}{},
 		pendingServerRemovals:       map[string]map[string]struct{}{},
 	}
 	manager.applyLoop = newApplyLoop(
 		newAppliedSections(cfg.Initial),
 		func(_ context.Context, set diffs.HaproxyConfDiffs) error {
-			// Each attempt owns its reload reasons: a reason recorded by a failed
-			// attempt must not make the next one reload.
-			manager.reload.Reset()
 			return manager.applyCfgUpdates(set)
 		},
 		manager.emitResult,
 		time.Now,
 	)
+	// Each attempt owns its reload reasons: a reason recorded by a failed attempt
+	// must not make the next one reload.
+	manager.applyLoop.beforeAttempt = manager.reload.Reset
 	manager.applyLoop.afterIdle = func() {
 		if manager.hasPendingServerRemovals() {
 			manager.retryPendingServerRemovals(ctx)
@@ -148,6 +186,7 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup, cfg AppManagerConfig
 // receive loop.
 func (h *AppManagerImpl) emitResult(set diffs.HaproxyConfDiffs, err error) {
 	result := diffs.HaproxyConfResult{
+		AttemptID:                  h.attemptID.Add(1),
 		Err:                        err,
 		GatewayObservedGenerations: set.GatewayObservedGenerations(),
 		ReloadFailed:               h.reload.ReloadFailed(),
@@ -176,16 +215,19 @@ func (h *AppManagerImpl) Stop() {
 }
 
 func (h *AppManagerImpl) WaitForApplyIdle(ctx context.Context) error {
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
+	// The queue first, then the work the worker keeps outside it: a pending
+	// server removal or maps directory still being retried is not idle.
 	for {
-		if h.applyLoop.idle() && !h.hasPendingServerRemovals() {
+		if err := h.applyLoop.waitForIdle(ctx); err != nil {
+			return err
+		}
+		if !h.hasPendingServerRemovals() && !h.hasPendingMapsRemoval() {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-ticker.C:
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }
@@ -251,22 +293,7 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	// A transaction left open by an error would poison the next attempt.
 	defer h.client.APIDisposeTransaction()
 
-	// -----------------
-	// Write the map files before the commit: a committed configuration must never
-	// reference a file that is absent.
-
-	if err = h.applyMapsOnDisk(haproxyCfgDiffs.Maps); err != nil {
-		h.logger.LogAttrs(
-			context.Background(), slog.LevelError, "failed to write the map files",
-			logging.LogAttrError(err),
-		)
-		return err
-	}
-	if err = h.applyCertificatesOnDisk(haproxyCfgDiffs); err != nil {
-		h.logger.LogAttrs(
-			context.Background(), slog.LevelError, "failed to write the certificate files",
-			logging.LogAttrError(err),
-		)
+	if err = h.applyFilesBeforeCommit(haproxyCfgDiffs); err != nil {
 		return err
 	}
 
@@ -301,7 +328,14 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	// still-open transaction: after the commit it is gone.
 	var haproxyTechDefaults *models.Defaults
 	if h.params.RuntimeUpdateHaproxy {
-		haproxyTechDefaults, _ = h.client.DefaultsSectionGet(constants.DefaultsSectionName)
+		var defaultsErr error
+		haproxyTechDefaults, defaultsErr = h.client.DefaultsSectionGet(constants.DefaultsSectionName)
+		if defaultsErr != nil {
+			h.logger.LogAttrs(context.Background(), slog.LevelError,
+				"failed to read the defaults section for the runtime server merge",
+				logging.LogAttrError(defaultsErr))
+			h.reload.SetReload("defaults section read failed before runtime server update")
+		}
 	}
 
 	// -----------------
@@ -320,9 +354,10 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 
 	// -----------------
 	// Reload ?
-	// ReloadNeed carries the controller's intent: a reload that was committed but
-	// not applied is retried on the next cycle with an empty diff set, so the
-	// flag must be honoured here as well as the reload manager's own.
+	// ReloadNeed carries an embedder's reload intent for this set. The applier's
+	// own reasons live in its recorder; a failed reload fails the attempt, and
+	// the replay converges through the API client's create-as-edit and
+	// absent-delete tolerance.
 	if h.reload.NeedReload() || haproxyCfgDiffs.ReloadNeed {
 		if err = h.reloadIfNeeded(); err != nil {
 			return err
@@ -355,12 +390,12 @@ func (h *AppManagerImpl) markServerRuntimeAttempts(d diffs.HaproxyConfDiffs) {
 func (h *AppManagerImpl) applyPostCommitSideEffects(
 	d diffs.HaproxyConfDiffs, deletedFrontends map[string]struct{}, haproxyTechDefaults *models.Defaults,
 ) {
-	h.cancelPendingMapsRemovalOfDeclaredFrontends(d)
-	maps.Copy(h.frontendsPendingMapsRemoval, deletedFrontends)
+	h.queueDeletedFrontendsMapsRemoval(d, deletedFrontends)
 	h.removePendingMapsDirectoriesFromFrontends()
 
 	// The commit no longer declares these files: remove them now. A failure only
-	// leaves an unreferenced file behind, which the startup sweep collects.
+	// leaves an unreferenced certificate file behind; unlike maps, no startup
+	// sweep collects certificates, so it stays until removed by hand.
 	if err := h.deleteCertificatesOnDisk(d); err != nil {
 		h.logger.LogAttrs(
 			context.Background(), slog.LevelWarn, "certificate file removal incomplete",
@@ -394,9 +429,9 @@ func (h *AppManagerImpl) applyPostCommitSideEffects(
 	}
 }
 
-// reloadIfNeeded reloads the running process. A refused reload is recorded so
-// the next attempt retries the reload alone, not the sections already in the
-// file.
+// reloadIfNeeded reloads the running process. A refused reload returns an error,
+// so the attempt is retried; the replay of its set converges because the API
+// client edits a section it already created and tolerates an absent deletion.
 func (h *AppManagerImpl) reloadIfNeeded() error {
 	h.logger.LogAttrs(context.Background(), slog.LevelInfo, "Haproxy reload")
 	msg, err := h.process.Service("reload")
@@ -406,7 +441,6 @@ func (h *AppManagerImpl) reloadIfNeeded() error {
 			slog.String("reason", msg),
 			logging.LogAttrError(err),
 		)
-		h.reload.SetReloadFailure()
 		return err
 	}
 	metrics.HaproxyReloadTotal.Inc()
@@ -417,8 +451,28 @@ func (h *AppManagerImpl) reloadIfNeeded() error {
 	return nil
 }
 
+// applyFilesBeforeCommit writes the map and certificate files the commit is
+// about to reference: a committed configuration must never name an absent file.
+func (h *AppManagerImpl) applyFilesBeforeCommit(d diffs.HaproxyConfDiffs) error {
+	if err := h.applyMapsOnDisk(d.Maps); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelError, "failed to write the map files",
+			logging.LogAttrError(err),
+		)
+		return err
+	}
+	if err := h.applyCertificatesOnDisk(d); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelError, "failed to write the certificate files",
+			logging.LogAttrError(err),
+		)
+		return err
+	}
+	return nil
+}
+
 func (h *AppManagerImpl) processCreate(created structured.Structured, mergeStategies diffs.MergeStrategies) error {
-	var errors utils.Errors
+	var errs utils.Errors
 
 	// Frontends
 	for _, createdFE := range created.Frontends {
@@ -434,7 +488,7 @@ func (h *AppManagerImpl) processCreate(created structured.Structured, mergeState
 				context.Background(), slog.LevelError, "failed to create frontend",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 			continue
 		}
 	}
@@ -453,7 +507,7 @@ func (h *AppManagerImpl) processCreate(created structured.Structured, mergeState
 				context.Background(), slog.LevelError, "failed to create backend",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 			continue
 		}
 	}
@@ -466,7 +520,7 @@ func (h *AppManagerImpl) processCreate(created structured.Structured, mergeState
 				context.Background(), slog.LevelError, "failed to edit global",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 		}
 	}
 
@@ -478,11 +532,11 @@ func (h *AppManagerImpl) processCreate(created structured.Structured, mergeState
 				context.Background(), slog.LevelError, "failed to edit defaults section",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 		}
 	}
 
-	return errors.Result()
+	return errs.Result()
 }
 
 // processDelete applies the deletions of the given structured configuration.
@@ -490,7 +544,7 @@ func (h *AppManagerImpl) processCreate(created structured.Structured, mergeState
 // It returns the frontends it deleted: their maps directory belongs to the
 // caller, which removes it once the configuration is committed.
 func (h *AppManagerImpl) processDelete(deletedSections structured.Structured) (map[string]struct{}, error) {
-	var errors utils.Errors
+	var errs utils.Errors
 
 	deletedFrontends := make(map[string]struct{}, len(deletedSections.Frontends))
 
@@ -502,7 +556,7 @@ func (h *AppManagerImpl) processDelete(deletedSections structured.Structured) (m
 				context.Background(), slog.LevelError, "failed to delete frontend",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 			continue
 		}
 		// The maps directory is removed by the caller, once the configuration is
@@ -519,7 +573,7 @@ func (h *AppManagerImpl) processDelete(deletedSections structured.Structured) (m
 				context.Background(), slog.LevelError, "failed to delete backend",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 			continue
 		}
 	}
@@ -532,7 +586,7 @@ func (h *AppManagerImpl) processDelete(deletedSections structured.Structured) (m
 				context.Background(), slog.LevelError, "failed to reset global to default value",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 		}
 	}
 
@@ -544,19 +598,22 @@ func (h *AppManagerImpl) processDelete(deletedSections structured.Structured) (m
 				context.Background(), slog.LevelError, "failed to reset defaults to default value",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 		}
 	}
 
-	return deletedFrontends, errors.Result()
+	return deletedFrontends, errs.Result()
 }
 
-// cancelPendingMapsRemovalOfDeclaredFrontends drops from the pending removal the
-// frontends the committed configuration declares. Their directory was queued by a
-// deletion whose removal failed, and their name is all a frontend keeps across a
-// deletion and a re-creation: without this, the removal would target the files the
-// cycle just wrote for the frontend HAProxy is about to serve.
-func (h *AppManagerImpl) cancelPendingMapsRemovalOfDeclaredFrontends(committedSections diffs.HaproxyConfDiffs) {
+// queueDeletedFrontendsMapsRemoval records the frontends the committed
+// configuration no longer declares, dropping the ones it declares again. Their
+// directory was queued by a deletion whose removal failed, and their name is all
+// a frontend keeps across a deletion and a re-creation: without the cancellation,
+// the removal would target the files the cycle just wrote for the frontend
+// HAProxy is about to serve.
+func (h *AppManagerImpl) queueDeletedFrontendsMapsRemoval(committedSections diffs.HaproxyConfDiffs, deletedFrontends map[string]struct{}) {
+	h.mapsRemovalMu.Lock()
+	defer h.mapsRemovalMu.Unlock()
 	for _, sectionsOfOneDirection := range []structured.Structured{
 		committedSections.Created, committedSections.Updated,
 	} {
@@ -564,6 +621,15 @@ func (h *AppManagerImpl) cancelPendingMapsRemovalOfDeclaredFrontends(committedSe
 			delete(h.frontendsPendingMapsRemoval, frontendName)
 		}
 	}
+	maps.Copy(h.frontendsPendingMapsRemoval, deletedFrontends)
+}
+
+// hasPendingMapsRemoval reports whether a deleted frontend's maps directory still
+// waits for its removal.
+func (h *AppManagerImpl) hasPendingMapsRemoval() bool {
+	h.mapsRemovalMu.Lock()
+	defer h.mapsRemovalMu.Unlock()
+	return len(h.frontendsPendingMapsRemoval) > 0
 }
 
 // removePendingMapsDirectoriesFromFrontends removes the maps directory of every
@@ -572,6 +638,8 @@ func (h *AppManagerImpl) cancelPendingMapsRemovalOfDeclaredFrontends(committedSe
 // retry: once the diffs are applied they are reset, so they cannot carry the
 // deletion again.
 func (h *AppManagerImpl) removePendingMapsDirectoriesFromFrontends() {
+	h.mapsRemovalMu.Lock()
+	defer h.mapsRemovalMu.Unlock()
 	for frontendName := range h.frontendsPendingMapsRemoval {
 		if err := h.mapsStorage.DeleteMapsDirectoryForFrontend(frontendName); err != nil {
 			h.logger.LogAttrs(context.Background(), slog.LevelWarn,
@@ -633,7 +701,7 @@ func (h *AppManagerImpl) removeOrphanMapsDirectories() {
 }
 
 func (h *AppManagerImpl) processUpdate(updated structured.Structured, mergeStrategies diffs.MergeStrategies) error {
-	var errors utils.Errors
+	var errs utils.Errors
 
 	// Frontends
 	for _, updatedFE := range updated.Frontends {
@@ -651,7 +719,7 @@ func (h *AppManagerImpl) processUpdate(updated structured.Structured, mergeStrat
 				context.Background(), slog.LevelError, "failed to edit frontend",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 			continue
 		}
 	}
@@ -672,7 +740,7 @@ func (h *AppManagerImpl) processUpdate(updated structured.Structured, mergeStrat
 				context.Background(), slog.LevelError, "failed to edit backend",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 			continue
 		}
 	}
@@ -685,7 +753,7 @@ func (h *AppManagerImpl) processUpdate(updated structured.Structured, mergeStrat
 				context.Background(), slog.LevelError, "failed to edit global",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 		}
 	}
 
@@ -697,9 +765,9 @@ func (h *AppManagerImpl) processUpdate(updated structured.Structured, mergeStrat
 				context.Background(), slog.LevelError, "failed to edit defaults section",
 				logging.LogAttrError(err),
 			)
-			errors.Add(err)
+			errs.Add(err)
 		}
 	}
 
-	return errors.Result()
+	return errs.Result()
 }

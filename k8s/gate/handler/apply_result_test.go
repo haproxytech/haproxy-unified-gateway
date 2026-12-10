@@ -27,6 +27,7 @@ func (*recordingConfMgr) GetDiffs() diffs.HaproxyConfDiffs {
 
 type countingStatusUpdater struct {
 	published int
+	feedback  diffs.HaproxyConfResult
 }
 
 func (*countingStatusUpdater) Start(context.Context) {}
@@ -44,9 +45,11 @@ func (s *countingStatusUpdater) UpdateStatus(context.Context, status.PreparedSta
 	s.published++
 }
 
-func (*countingStatusUpdater) PrepareFeedbackStatusUpdate(diffs.HaproxyConfResult,
-	map[types.NamespacedName]*tree.Gateway,
+func (s *countingStatusUpdater) PrepareFeedbackStatusUpdate(result diffs.HaproxyConfResult,
+	_ map[types.NamespacedName]*tree.Gateway,
 ) status.PreparedStatusUpdates {
+	s.feedback = result
+	s.feedback = result
 	return nil
 }
 
@@ -94,7 +97,7 @@ func TestCollectorQueuesResultsAndSignalsTheLoop(t *testing.T) {
 	defer cancel()
 	go handler.collectApplyResults(ctx)
 
-	results <- diffs.HaproxyConfResult{}
+	results <- diffs.HaproxyConfResult{AttemptID: 7}
 
 	select {
 	case <-handler.ResultsReady():
@@ -102,6 +105,7 @@ func TestCollectorQueuesResultsAndSignalsTheLoop(t *testing.T) {
 		t.Fatal("the collector never signalled the event loop")
 	}
 	require.Len(t, handler.pendingResults, 1)
+	require.Equal(t, uint64(7), handler.pendingResults[0].AttemptID)
 }
 
 // Several results drained together must produce one status dispatch, not one per
@@ -126,4 +130,7 @@ func TestApplyResultsAreMergedIntoOneStatusDispatch(t *testing.T) {
 	handler.drainApplyResults(t.Context())
 
 	require.Equal(t, 1, updater.published, "the whole drain dispatches one feedback status batch")
-}
+	require.Len(t, updater.feedback.GatewayObservedGenerations, 2,
+		"the feedback dispatch carries the union of the drained Gateways")
+	require.Contains(t, updater.feedback.GatewayObservedGenerations, types.NamespacedName{Namespace: "a", Name: "g1"})
+	require.Contains(t, updater.feedback.GatewayObservedGenerations, types.NamespacedName{Namespace: "a", Name: "g2"})}

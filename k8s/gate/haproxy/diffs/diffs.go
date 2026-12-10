@@ -47,6 +47,8 @@ type HaproxyConfResult struct {
 	// refused to reload it: the diffs were applied and must not be replayed, but
 	// the reload has to be retried.
 	ReloadFailed bool
+	// AttemptID identifies the attempt in logs only.
+	AttemptID uint64
 }
 
 type HaproxyConfDiffs struct {
@@ -66,7 +68,8 @@ type HaproxyConfDiffs struct {
 	ReloadNeed                             bool
 }
 
-// IsConfigEmpty returns true if the HaproxyConfDiffs (excluding the cert and certList) is empty.
+// IsConfigEmpty returns true when the set carries nothing: no structured
+// section (certs and crt-lists included) and no map snapshot.
 func (c HaproxyConfDiffs) IsConfigEmpty() bool {
 	return len(c.Maps) == 0 &&
 		c.Created.IsConfigEmpty() && c.Updated.IsConfigEmpty() && c.Deleted.IsConfigEmpty()
@@ -168,8 +171,8 @@ func (c HaproxyConfDiffs) ResourceFingerprint() string {
 	// changes when their CR is edited, so it must be part of the fingerprint. A fix
 	// to a Defaults CR has to resume a suspended replay, and it is the typical cause
 	// of a configuration HAProxy refuses. Only the created and updated directions
-	// contribute: a deleted Global or Defaults carries no content, a key being all
-	// its removal needs.
+	// contribute: a deletion shows up as the merged set no longer carrying the
+	// section, not as an entry of its own.
 	for _, globalsOfOneDirection := range []map[string]*models.Global{
 		c.Created.Globals, c.Updated.Globals,
 	} {

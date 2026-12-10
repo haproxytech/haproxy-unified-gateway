@@ -81,7 +81,6 @@ func (b *RouteMgrImpl) addFrontendMapSnapshots(snapshots map[string]*maps.MapFil
 		mapsStorage.GetPathPrefixMapFile(frontendName),
 		mapsStorage.GetPathRegexMapFile(frontendName),
 		mapsStorage.GetSniMapFile(frontendName),
-		mapsStorage.GetTCPRouteMapFile(frontendName),
 		mapsStorage.GetListenerExactMatchMapFile(frontendName),
 		mapsStorage.GetListenerWildcardMatchMapFile(frontendName),
 		mapsStorage.GetListenerRouteExactMatchMapFile(frontendName),
