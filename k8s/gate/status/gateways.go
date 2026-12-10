@@ -48,7 +48,9 @@ func (s *StatusUpdaterImpl) PrepareFeedbackStatusUpdate(
 		}
 		gwKey := owner.Key
 		gw, ok := gateways[gwKey]
-		if !ok {
+		if !ok || gw == nil || gw.K8sResource == nil {
+			// The Gateway may have been deleted between the apply that produced
+			// the result and the batch that drains it.
 			continue
 		}
 		// The synthetic ingress gateway has no API object to patch a status on.

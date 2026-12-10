@@ -122,17 +122,11 @@ func (b *HaproxyConfMgrImpl) processEndpointSlices(ctx context.Context) error {
 				errors.Add(err)
 				continue
 			}
-			serverDiffs, err := b.configuration.upsertBackendWithServers(b.logger, backendPort.backendName, servers)
-			if err != nil {
+			// The full desired set is recorded on the backend section and travels
+			// to the applier; Gate does not run the runtime here.
+			if _, err = b.configuration.upsertBackendWithServers(b.logger, backendPort.backendName, servers); err != nil {
 				errors.Add(err)
 				continue
-			}
-
-			if err = b.runtimeDeleteServers(backendPort.backendName, serverDiffs); err != nil {
-				errors.Add(err)
-			}
-			if err = b.runtimeCreateServers(backendPort.backendName, serverDiffs, servers); err != nil {
-				errors.Add(err)
 			}
 		}
 	}

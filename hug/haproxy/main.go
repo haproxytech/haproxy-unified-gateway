@@ -22,10 +22,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/process"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/constants"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
@@ -44,27 +46,33 @@ type AppManager interface {
 }
 
 type AppManagerImpl struct {
-	client       api.HAProxyClient
-	process      process.Process
-	ctx          context.Context
-	mapsStorage  storage.MapsStorage
-	certStorage  storage.CertificateStorage
-	reload       reload.Recorder
-	wg           *sync.WaitGroup
-	logger       *slog.Logger
-	haproxyCfgCh chan diffs.HaproxyConfDiffs
-	resultsCh    chan diffs.HaproxyConfResult
-	applyLoop    *applyLoop
+	client      api.HAProxyClient
+	process     process.Process
+	ctx         context.Context
+	mapsStorage storage.MapsStorage
+	certStorage storage.CertificateStorage
+	reload      reload.Recorder
+	// serverRuntimeOverride lets a test provide the runtime client.
+	serverRuntimeOverride serverRuntimeOps
+	wg                    *sync.WaitGroup
+	logger                *slog.Logger
+	haproxyCfgCh          chan diffs.HaproxyConfDiffs
+	resultsCh             chan diffs.HaproxyConfResult
+	applyLoop             *applyLoop
 	// frontendsPendingMapsRemoval holds the frontends whose maps directory is
 	// waiting to be removed. A frontend is queued when a committed configuration no
 	// longer declares it, and stays queued while the removal fails: the diffs that
 	// carried the deletion are reset once applied, so nothing else would retry it.
 	frontendsPendingMapsRemoval map[string]struct{}
+	pendingServerRemovals       map[string]map[string]struct{}
 	params                      params.Params
 	submissionID                atomic.Uint64
 	// certMu serialises certificate runtime transactions: HAProxy accepts one at
 	// a time.
 	certMu sync.Mutex
+	// serverMu guards pendingServerRemovals: servers the committed configuration
+	// dropped whose runtime deletion was refused while connections drain.
+	serverMu sync.Mutex
 }
 
 var _ AppManager = &AppManagerImpl{}
@@ -101,6 +109,7 @@ func NewAppManager(ctx context.Context, wg *sync.WaitGroup, cfg AppManagerConfig
 		certStorage:                 cfg.CertificateStorage,
 		reload:                      cfg.HaproxyClient.Recorder(),
 		frontendsPendingMapsRemoval: map[string]struct{}{},
+		pendingServerRemovals:       map[string]map[string]struct{}{},
 	}
 	manager.applyLoop = newApplyLoop(
 		newAppliedSections(cfg.Initial),
@@ -152,7 +161,18 @@ func (h *AppManagerImpl) Stop() {
 }
 
 func (h *AppManagerImpl) WaitForApplyIdle(ctx context.Context) error {
-	return h.applyLoop.waitForIdle(ctx)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if h.applyLoop.idle() && !h.hasPendingServerRemovals() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func (h *AppManagerImpl) Run() {
@@ -180,6 +200,23 @@ func (h *AppManagerImpl) Run() {
 	// The worker owns recovery: merge, retry, suspend and promote.
 	h.wg.Go(func() {
 		h.applyLoop.run(h.ctx)
+	})
+
+	// A server removal refused on draining connections has no diff set of its
+	// own to retry it: a quiet timer converges it without re-rendering.
+	h.wg.Go(func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-h.ctx.Done():
+				return
+			case <-ticker.C:
+				if h.hasPendingServerRemovals() {
+					h.retryPendingServerRemovals(h.ctx)
+				}
+			}
+		}
 	})
 }
 
@@ -230,6 +267,11 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 		return err
 	}
 
+	// BackendEdit decides whether a server-only change still needs a reload by
+	// asking whether a runtime update was attempted. Mark it before the backend
+	// edits run; applyServers performs the actual reconciliation after the commit.
+	h.markServerRuntimeAttempts(haproxyCfgDiffs)
+
 	if err = h.processCreate(haproxyCfgDiffs.Created, haproxyCfgDiffs.MergeStrategies); err != nil {
 		return err
 	}
@@ -238,6 +280,13 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	}
 	if deletedFrontends, err = h.processDelete(haproxyCfgDiffs.Deleted); err != nil {
 		return err
+	}
+
+	// The runtime merge needs the haproxytech default-server. Read it from the
+	// still-open transaction: after the commit it is gone.
+	var haproxyTechDefaults *models.Defaults
+	if h.params.RuntimeUpdateHaproxy {
+		haproxyTechDefaults, _ = h.client.DefaultsSectionGet(constants.DefaultsSectionName)
 	}
 
 	// -----------------
@@ -252,7 +301,7 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 		return err
 	}
 
-	h.applyPostCommitSideEffects(haproxyCfgDiffs, deletedFrontends)
+	h.applyPostCommitSideEffects(haproxyCfgDiffs, deletedFrontends, haproxyTechDefaults)
 
 	// -----------------
 	// Reload ?
@@ -268,12 +317,29 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	return nil
 }
 
+// markServerRuntimeAttempts tells BackendEdit that the server sets are applied
+// through the runtime, so a server-only change does not force a reload by
+// itself. applyServers performs the reconciliation after the commit.
+func (h *AppManagerImpl) markServerRuntimeAttempts(d diffs.HaproxyConfDiffs) {
+	if !h.params.RuntimeUpdateHaproxy {
+		return
+	}
+	for name := range d.Created.Backends {
+		h.reload.AttemptDynamicServerStateUpdate("backend %s", name)
+	}
+	for name := range d.Updated.Backends {
+		h.reload.AttemptDynamicServerStateUpdate("backend %s", name)
+	}
+}
+
 // applyPostCommitSideEffects runs the work that may only happen once the
 // configuration is committed. The frontends the commit no longer declares lose
 // their maps directory now, and only now: doing it during the delete stage would
 // drop the maps of a frontend still in the applied configuration when the commit
 // is rejected. A frontend the commit declares again keeps its directory.
-func (h *AppManagerImpl) applyPostCommitSideEffects(d diffs.HaproxyConfDiffs, deletedFrontends map[string]struct{}) {
+func (h *AppManagerImpl) applyPostCommitSideEffects(
+	d diffs.HaproxyConfDiffs, deletedFrontends map[string]struct{}, haproxyTechDefaults *models.Defaults,
+) {
 	h.cancelPendingMapsRemovalOfDeclaredFrontends(d)
 	maps.Copy(h.frontendsPendingMapsRemoval, deletedFrontends)
 	h.removePendingMapsDirectoriesFromFrontends()
@@ -289,6 +355,15 @@ func (h *AppManagerImpl) applyPostCommitSideEffects(d diffs.HaproxyConfDiffs, de
 	if err := h.applyCertificatesToRuntime(d); err != nil {
 		h.logger.LogAttrs(
 			context.Background(), slog.LevelWarn, "certificate runtime update incomplete",
+			logging.LogAttrError(err),
+		)
+	}
+
+	// Converge the running process's servers with the desired sets the commit
+	// wrote. A socket failure only forces the reload.
+	if err := h.applyServers(h.ctx, d, haproxyTechDefaults); err != nil {
+		h.logger.LogAttrs(
+			context.Background(), slog.LevelWarn, "server runtime update incomplete",
 			logging.LogAttrError(err),
 		)
 	}
