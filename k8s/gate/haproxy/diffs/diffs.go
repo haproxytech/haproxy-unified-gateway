@@ -23,7 +23,6 @@ import (
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -51,14 +50,49 @@ type HaproxyConfResult struct {
 	AttemptID uint64
 }
 
+// MapKey identifies one map file independently of any applier's layout.
+type MapKey struct {
+	// Frontend is the logical owner: the HAProxy frontend name.
+	Frontend string
+	// File is the map file's base name ("path_exact.map"), never a local path.
+	File string
+}
+
+// MapFileDiff carries the entry changes of one map file. Entries is empty when
+// the file is delivered only as the empty placeholder the configuration
+// references.
+type MapFileDiff struct {
+	Entries []MapEntryDiff
+}
+
+// MapEntryDiff is one real per-key change. Value is the rendered map value and
+// is empty for a delete.
+type MapEntryDiff struct {
+	Key   string
+	Op    MapOperation
+	Value string
+}
+
+// MapOperation is advisory to embedders whose storage distinguishes creates
+// from updates. HUG's disk and runtime paths treat create and update as an
+// upsert.
+type MapOperation string
+
+const (
+	MapCreate MapOperation = "create"
+	MapUpdate MapOperation = "update"
+	MapDelete MapOperation = "delete"
+)
+
 type HaproxyConfDiffs struct {
 	Created                   structured.Structured
 	Updated                   structured.Structured
 	Deleted                   structured.Structured
 	FrontendPolicyGenerations map[types.NamespacedName]int64
-	// Maps maps a map file's full path to a snapshot of its desired state. The
-	// applier writes the file and pushes its entries; Gate no longer does either.
-	Maps map[string]*maps.MapFileState
+	// Maps carries the changed entries of each delivered map file. It never
+	// carries the full map content: an ordinary update is proportional to what
+	// changed.
+	Maps map[MapKey]MapFileDiff
 
 	MergeStrategies MergeStrategies
 	// VirtualListenerNamesWithFrontendPolicy and FrontendPolicyGenerations
@@ -190,14 +224,14 @@ func (c HaproxyConfDiffs) ResourceFingerprint() string {
 		}
 	}
 
-	// A map snapshot renders deterministically (entries are sorted), so the file
-	// content identifies the input a retry would resend.
-	for path, snapshot := range c.Maps {
-		if snapshot == nil {
-			continue
+	// Map entries are sorted when the payload is built, so hashing them
+	// identifies the input a retry would resend without rendering a file.
+	for key, fileDiff := range c.Maps {
+		mapEntries := []string{"maps", key.Frontend, key.File}
+		for _, entry := range fileDiff.Entries {
+			mapEntries = append(mapEntries, entry.Key, string(entry.Op), entry.Value)
 		}
-		entriesOfTheFingerprint = append(entriesOfTheFingerprint,
-			"maps|"+path+"|"+string(snapshot.RenderContent()))
+		entriesOfTheFingerprint = append(entriesOfTheFingerprint, strings.Join(mapEntries, "\x00"))
 	}
 
 	slices.Sort(entriesOfTheFingerprint)

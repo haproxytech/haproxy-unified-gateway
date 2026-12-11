@@ -145,6 +145,9 @@ type MapsStorage interface {
 
 // MapsMaintenance is the map disk side, used only by the applier.
 type MapsMaintenance interface {
+	// MapFilePath resolves a logical map file to its on-disk path in this
+	// storage's layout.
+	MapFilePath(frontendName, fileName string) string
 	DeleteMapsDirectoryForFrontend(frontendName string) error
 	RemoveOrphanMapsDirectories(referencedFrontends []string) error
 }

@@ -14,14 +14,12 @@
 package diffs
 
 import (
-	"log/slog"
 	"testing"
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -173,12 +171,15 @@ func TestExtractGatewayGenerationsFromFrontend(t *testing.T) {
 // A set that changes only a map file must still be sent: maps are no longer
 // written as a side effect of computing the configuration.
 func TestMapOnlyDiffSetIsNotEmpty(t *testing.T) {
-	state := maps.NewMapFileState("fe", "test.map", slog.New(slog.DiscardHandler))
 	d := HaproxyConfDiffs{
 		Created: structured.NewStructuredConf(),
 		Updated: structured.NewStructuredConf(),
 		Deleted: structured.NewStructuredConf(),
-		Maps:    map[string]*maps.MapFileState{state.Path.FullPath(): state},
+		Maps: map[MapKey]MapFileDiff{
+			{Frontend: "fe", File: "test.map"}: {Entries: []MapEntryDiff{
+				{Key: "a.example/", Op: MapCreate, Value: "be"},
+			}},
+		},
 	}
 	if d.IsConfigEmpty() {
 		t.Fatal("a map-only diff set was reported empty and would never be sent")
@@ -188,12 +189,15 @@ func TestMapOnlyDiffSetIsNotEmpty(t *testing.T) {
 // The channel is the only interface between Gate and an external applier:
 // everything HUG used to apply itself must travel in the set.
 func TestDiffPayloadCarriesEveryItem(t *testing.T) {
-	state := maps.NewMapFileState("/maps", "path_exact.map", slog.New(slog.DiscardHandler))
 	d := HaproxyConfDiffs{
 		Created: structured.NewStructuredConf(),
 		Updated: structured.NewStructuredConf(),
 		Deleted: structured.NewStructuredConf(),
-		Maps:    map[string]*maps.MapFileState{state.Path.FullPath(): state},
+		Maps: map[MapKey]MapFileDiff{
+			{Frontend: "fe", File: "path_exact.map"}: {Entries: []MapEntryDiff{
+				{Key: "a.example/", Op: MapUpdate, Value: "be"},
+			}},
+		},
 	}
 	d.Created.Certs["cert.pem"] = certificate.NewCertificateData(
 		fileutils.FilePath{Dir: "/certs", FileName: "cert.pem"}, []byte("pem"))
@@ -210,5 +214,41 @@ func TestDiffPayloadCarriesEveryItem(t *testing.T) {
 	}
 	if got := d.Updated.Backends["be"].Servers["srv"]; got.Address != server.Address {
 		t.Fatalf("the desired server set does not travel in the backend section: %+v", got)
+	}
+}
+
+func mapFingerprintSet(frontend, file, key string, op MapOperation, value string) HaproxyConfDiffs {
+	return HaproxyConfDiffs{
+		Created: structured.NewStructuredConf(),
+		Updated: structured.NewStructuredConf(),
+		Deleted: structured.NewStructuredConf(),
+		Maps: map[MapKey]MapFileDiff{
+			{Frontend: frontend, File: file}: {Entries: []MapEntryDiff{
+				{Key: key, Op: op, Value: value},
+			}},
+		},
+	}
+}
+
+// The fingerprint identifies the map input a retry would resend. It hashes the
+// entries, never a rendered file: there is no file to render from the payload.
+func TestMapPayloadFingerprint(t *testing.T) {
+	base := mapFingerprintSet("fe", "path_exact.map", "a.example/", MapCreate, "be1")
+	if again := mapFingerprintSet("fe", "path_exact.map", "a.example/", MapCreate, "be1"); base.ResourceFingerprint() != again.ResourceFingerprint() {
+		t.Fatal("the same map payload produced two different fingerprints")
+	}
+
+	changed := map[string]HaproxyConfDiffs{
+		"value":     mapFingerprintSet("fe", "path_exact.map", "a.example/", MapCreate, "be2"),
+		"operation": mapFingerprintSet("fe", "path_exact.map", "a.example/", MapDelete, "be1"),
+		"key":       mapFingerprintSet("fe", "path_exact.map", "b.example/", MapCreate, "be1"),
+		"file":      mapFingerprintSet("fe", "path_prefix.map", "a.example/", MapCreate, "be1"),
+		"frontend":  mapFingerprintSet("other", "path_exact.map", "a.example/", MapCreate, "be1"),
+	}
+	baseFingerprint := base.ResourceFingerprint()
+	for name, set := range changed {
+		if set.ResourceFingerprint() == baseFingerprint {
+			t.Errorf("a changed map %s did not change the fingerprint", name)
+		}
 	}
 }

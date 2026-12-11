@@ -4,7 +4,7 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+//    http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -15,12 +15,19 @@
 package haproxy
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/haproxytech/client-native/v6/models"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/metrics"
@@ -34,31 +41,121 @@ type mapRuntimeOps interface {
 	ShowMaps() (models.Maps, error)
 }
 
-// applyMapsOnDisk writes the changed map snapshots before the configuration is
+// applyMapsOnDisk applies the changed map entries before the configuration is
 // committed: a committed configuration must never reference a file that is
 // absent. A failure here fails the attempt before anything is written to the
 // configuration.
-func (h *AppManagerImpl) applyMapsOnDisk(snapshots map[string]*maps.MapFileState) error {
+func (h *AppManagerImpl) applyMapsOnDisk(mapDiffs map[diffs.MapKey]diffs.MapFileDiff) error {
 	if !h.params.StoreMapsOnDisk {
 		return nil
 	}
 	var errs utils.Errors
-	for _, snapshot := range snapshots {
-		if snapshot == nil {
-			continue
-		}
-		if err := snapshot.WriteOnDiskIfChanged(); err != nil {
+	for key, fileDiff := range mapDiffs {
+		if err := h.applyMapFileOnDisk(key, fileDiff); err != nil {
 			errs.Add(err)
 		}
 	}
 	return errs.Result()
 }
 
+// applyMapFileOnDisk merges one file's entries into what the file already holds
+// and writes the canonical result when the bytes differ. An absent file starts
+// from an empty base; a delivery with no entries writes the empty placeholder.
+func (h *AppManagerImpl) applyMapFileOnDisk(key diffs.MapKey, fileDiff diffs.MapFileDiff) error {
+	path := h.mapsStorage.MapFilePath(key.Frontend, key.File)
+	current, err := os.ReadFile(path)
+	fileExists := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	content := applyMapEntries(current, fileDiff.Entries, key.File, h.logger)
+	if fileExists && bytes.Equal(current, content) {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return writeMapFileAtomically(dir, path, content)
+}
+
+// applyMapEntries parses the current canonical content into a key set, applies
+// the entry changes, and renders the result sorted by key. Unsafe entries are
+// skipped, exactly as the file framing requires.
+func applyMapEntries(current []byte, entries []diffs.MapEntryDiff, fileName string, logger *slog.Logger) []byte {
+	values := make(map[string]string)
+	for line := range strings.SplitSeq(string(current), "\n") {
+		if line == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		values[key] = value
+	}
+	for _, entry := range entries {
+		if maps.IsUnsafeEntry(entry.Key, entry.Value) {
+			logger.LogAttrs(context.Background(), slog.LevelError,
+				"map file entry skipped: separator in key or value",
+				slog.String("map", fileName), slog.String("key", entry.Key))
+			continue
+		}
+		if entry.Op == diffs.MapDelete {
+			delete(values, entry.Key)
+			continue
+		}
+		values[entry.Key] = entry.Value
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	var rendered bytes.Buffer
+	for _, key := range keys {
+		if values[key] == "" {
+			continue
+		}
+		_, _ = fmt.Fprintf(&rendered, "%s %s\n", key, values[key])
+	}
+	return rendered.Bytes()
+}
+
+// writeMapFileAtomically writes aside and renames: HAProxy must never load a
+// half-written map.
+func writeMapFileAtomically(dir, path string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, ".map-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
 // syncMapsToRuntime pushes the changed map entries to the running process. A
 // failed push is not an apply failure: the file on disk is the source of truth,
 // so the caller forces a reload instead.
-func (h *AppManagerImpl) syncMapsToRuntime(snapshots map[string]*maps.MapFileState) error {
-	if !h.params.RuntimeUpdateHaproxy || len(snapshots) == 0 {
+func (h *AppManagerImpl) syncMapsToRuntime(mapDiffs map[diffs.MapKey]diffs.MapFileDiff) error {
+	if !h.params.RuntimeUpdateHaproxy || len(mapDiffs) == 0 {
 		return nil
 	}
 
@@ -78,21 +175,21 @@ func (h *AppManagerImpl) syncMapsToRuntime(snapshots map[string]*maps.MapFileSta
 	}
 
 	var errs utils.Errors
-	for _, mapData := range snapshots {
-		if mapData == nil || len(mapData.Entries) == 0 {
+	for key, fileDiff := range mapDiffs {
+		if len(fileDiff.Entries) == 0 {
 			continue
 		}
-		mapID := mapIDs[mapData.Path.FullPath()]
+		mapID := mapIDs[h.mapsStorage.MapFilePath(key.Frontend, key.File)]
 		if mapID == "" {
 			// The process has not loaded this file. The same attempt has a reload
 			// pending: the config change that introduced the map also upserts its
 			// frontend, and the reload loads the file applyMapsOnDisk wrote.
 			h.logger.LogAttrs(context.Background(), slog.LevelInfo,
 				"map [runtime] not loaded in the running process, the reload applies its file",
-				slog.String("map", mapData.Path.FileName))
+				slog.String("map", key.File))
 			continue
 		}
-		errs.Add(h.syncMapFile(runtimeClient.ExecuteRaw, mapID, mapData))
+		errs.Add(h.syncMapFile(runtimeClient.ExecuteRaw, mapID, key.File, fileDiff))
 	}
 	return errs.Result()
 }
@@ -100,25 +197,20 @@ func (h *AppManagerImpl) syncMapsToRuntime(snapshots map[string]*maps.MapFileSta
 // syncMapFile pushes every entry of one map through the runtime API,
 // accumulating per-entry errors: a map is only as poisoned as its own bad
 // entries, and the entries after a failing one must still be attempted.
-func (h *AppManagerImpl) syncMapFile(exec rawExecutor, mapID string, mapData *maps.MapFileState) error {
+func (h *AppManagerImpl) syncMapFile(exec rawExecutor, mapID, fileName string, fileDiff diffs.MapFileDiff) error {
 	var errs utils.Errors
-	for entryKey, entryValue := range mapData.Entries {
-		key := escapeSlashForRuntime(entryKey.Hostname)
-		if entryKey.Path != "" {
-			key += escapeSlashForRuntime(entryKey.Path)
-		}
-		routeValue := mapData.BuildValue(entryValue.DesiredValue)
+	for _, entry := range fileDiff.Entries {
+		key := escapeSlashForRuntime(entry.Key)
 		// The CLI splits on whitespace, same framing as the map file.
-		if maps.IsUnsafeEntry(entryKey.Hostname+entryKey.Path, routeValue) {
+		if maps.IsUnsafeEntry(entry.Key, entry.Value) {
 			h.logger.LogAttrs(context.Background(), slog.LevelError,
 				"map [runtime] entry skipped: separator in key or value",
-				slog.String("map", mapData.Path.FileName), slog.String("key", key))
+				slog.String("map", fileName), slog.String("key", key))
 			continue
 		}
-		// if routeValue is empty, delete the entry
-		if routeValue == "" {
+		if entry.Op == diffs.MapDelete {
 			h.logger.LogAttrs(context.Background(), slog.LevelDebug,
-				"Deleting map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
+				"Deleting map [runtime] entry", slog.String("map", fileName), slog.String("key", key))
 			err := rawMapCommand(exec, "del map "+mapID+" "+key)
 			if err != nil {
 				metrics.MapStorageOperations.WithLabelValues("runtime_delete", "error").Inc()
@@ -126,7 +218,7 @@ func (h *AppManagerImpl) syncMapFile(exec rawExecutor, mapID string, mapData *ma
 					context.Background(),
 					slog.LevelError,
 					"[failure] Deleting map [runtime] entry",
-					logging.LogAttrMapFilePath(mapData.Path.FileName),
+					logging.LogAttrMapFilePath(fileName),
 					slog.String("key", key),
 					logging.LogAttrError(err),
 				)
@@ -138,16 +230,16 @@ func (h *AppManagerImpl) syncMapFile(exec rawExecutor, mapID string, mapData *ma
 				context.Background(),
 				slog.LevelInfo,
 				"[success] Deleting map [runtime] entry",
-				logging.LogAttrMapFilePath(mapData.Path.FileName),
+				logging.LogAttrMapFilePath(fileName),
 				slog.String("key", key),
 			)
 			continue
 		}
-		// else update the entry
+		// Create and update are both an upsert: the operation is advisory.
 		h.logger.LogAttrs(context.Background(), slog.LevelDebug,
-			"Set map [runtime] entry", slog.String("map", mapData.Path.FileName), slog.String("key", key))
+			"Set map [runtime] entry", slog.String("map", fileName), slog.String("key", key))
 
-		value := escapeValueForRuntime(routeValue)
+		value := escapeValueForRuntime(entry.Value)
 		err := rawMapCommand(exec, "set map "+mapID+" "+key+" "+value)
 		if err != nil {
 			if strings.Contains(err.Error(), "entry not found") {
@@ -159,7 +251,7 @@ func (h *AppManagerImpl) syncMapFile(exec rawExecutor, mapID string, mapData *ma
 					context.Background(),
 					slog.LevelError,
 					"[failure] Set map [runtime] entry",
-					slog.String("map", mapData.Path.FileName),
+					slog.String("map", fileName),
 					slog.String("key", key),
 					logging.LogAttrError(err),
 				)
@@ -170,7 +262,7 @@ func (h *AppManagerImpl) syncMapFile(exec rawExecutor, mapID string, mapData *ma
 		metrics.MapStorageOperations.WithLabelValues("runtime_set", "ok").Inc()
 		h.logger.LogAttrs(context.Background(), slog.LevelDebug,
 			"[success] Set map [runtime] entry",
-			slog.String("map", mapData.Path.FileName), slog.String("key", key))
+			slog.String("map", fileName), slog.String("key", key))
 	}
 	return errs.Result()
 }

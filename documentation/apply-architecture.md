@@ -204,8 +204,11 @@ The diff set carries everything the APPLIER (HUG/Fusion applier) needs:
 - `Created/Updated/Deleted` structured sections: frontends, backends (including
   the **full desired `Servers` set** and `DefaultServer`), global, defaults.
 - `Certs` and `CrtLists` with content/paths.
-- `Maps`: full `MapFileState` snapshots for changed files (and for missing files
-  when `StoreMapsOnDisk` is on, because the config references empty maps too).
+- `Maps`: per-file entry diffs, keyed by a logical `MapKey` (frontend + file
+  name). Only changed keys travel, with their rendered value; a file with no
+  entries is the empty placeholder the config references (delivered for missing
+  files when `StoreMapsOnDisk` is on). The payload never carries the full map,
+  and it has no filesystem paths.
 - `VirtualListenerNamesWithFrontendPolicy` and `FrontendPolicyGenerations`.
 - `MergeStrategies`, `ReloadNeed`.
 

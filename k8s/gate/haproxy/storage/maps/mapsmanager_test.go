@@ -728,33 +728,3 @@ func TestWriteOnDiskConvergesAStaleFileWithoutADiff(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, string(content))
 }
-
-// A snapshot sent to the applier must not alias the state Gate keeps writing:
-// the next cycle would otherwise mutate the diff a retry is still holding.
-func TestMapFileStateCloneIsIndependent(t *testing.T) {
-	state := newTestState()
-	key := EntryKey{Hostname: "a.example", Path: "/"}
-	origin := ResourceOrigin{Namespace: "ns", Name: "route"}
-	state.Entries[key] = &EntryValue{
-		CurrentValue: map[string]*WeightedValue{"be": {ValueName: "be"}},
-		DesiredValue: map[string]*WeightedValue{"be": {ValueName: "be"}},
-		DiffValue:    map[string]*IntentValue{"be": {WeightedValue: WeightedValue{ValueName: "be"}, Operation: Update}},
-		IntentsByBackendByResouceOrigin: map[ResourceOrigin]map[string]*IntentValue{
-			origin: {"be": {WeightedValue: WeightedValue{ValueName: "be"}, Operation: Update}},
-		},
-	}
-
-	clone := state.Clone()
-
-	state.Entries[key].CurrentValue["be"].ValueName = "changed"
-	state.Entries[key].DesiredValue["be"].ValueName = "changed"
-	state.Entries[key].DiffValue["be"].Operation = Delete
-	state.Entries[key].IntentsByBackendByResouceOrigin[origin]["be"].Operation = Delete
-	state.Entries[EntryKey{Hostname: "b.example"}] = &EntryValue{}
-
-	require.Equal(t, "be", clone.Entries[key].CurrentValue["be"].ValueName)
-	require.Equal(t, "be", clone.Entries[key].DesiredValue["be"].ValueName)
-	require.Equal(t, Update, clone.Entries[key].DiffValue["be"].Operation)
-	require.Equal(t, Update, clone.Entries[key].IntentsByBackendByResouceOrigin[origin]["be"].Operation)
-	require.NotContains(t, clone.Entries, EntryKey{Hostname: "b.example"})
-}

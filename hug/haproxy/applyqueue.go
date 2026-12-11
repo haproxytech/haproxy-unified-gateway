@@ -17,11 +17,12 @@ package haproxy
 import (
 	"context"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
-	mapstorage "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -215,17 +216,86 @@ func mergeSections[V any](
 	return created, updated, deleted
 }
 
-// mergeMaps is a whole-value replacement per map file: the newest snapshot for a
-// path wins, and every other file of either set is kept. Gate reset its map
-// state when it sent the set, so dropping one here would lose it for good.
-func mergeMaps(base, incoming map[string]*mapstorage.MapFileState) map[string]*mapstorage.MapFileState {
+// mergeMaps is a per-key union within each map file: the incoming entry
+// replaces one for the same key, and every other pending entry is kept. Whole-
+// file replacement would drop a pending change whenever a newer cycle touches a
+// different key of the same file. Gate reset its map state when it sent the set,
+// so a dropped entry is never re-emitted.
+func mergeMaps(base, incoming map[diffs.MapKey]diffs.MapFileDiff) map[diffs.MapKey]diffs.MapFileDiff {
 	if len(base) == 0 && len(incoming) == 0 {
 		return nil
 	}
-	merged := make(map[string]*mapstorage.MapFileState, len(base)+len(incoming))
+	merged := make(map[diffs.MapKey]diffs.MapFileDiff, len(base)+len(incoming))
 	maps.Copy(merged, base)
-	maps.Copy(merged, incoming)
+	for key, incomingDiff := range incoming {
+		baseDiff, alreadyPresent := merged[key]
+		if !alreadyPresent {
+			merged[key] = incomingDiff
+			continue
+		}
+		merged[key] = diffs.MapFileDiff{Entries: mergeMapEntries(baseDiff.Entries, incomingDiff.Entries)}
+	}
 	return merged
+}
+
+// mergeMapEntries unions two entry sets by key, the incoming entry winning, and
+// keeps the result sorted so the payload stays deterministic.
+// projectApplied returns the section set the in-flight set leaves behind once
+// it commits. A pending set resolves its direction against it: the committed
+// configuration alone does not yet include the in-flight changes, so without
+// this an update of a just-created section, or a deletion of one, would be
+// resolved the wrong way and never converge.
+func projectApplied(applied appliedSections, inFlight diffs.HaproxyConfDiffs) appliedSections {
+	return appliedSections{
+		Frontends: projectSections(applied.Frontends,
+			inFlight.Created.Frontends, inFlight.Updated.Frontends, inFlight.Deleted.Frontends),
+		Backends: projectSections(applied.Backends,
+			inFlight.Created.Backends, inFlight.Updated.Backends, inFlight.Deleted.Backends),
+		Globals: projectSections(applied.Globals,
+			inFlight.Created.Globals, inFlight.Updated.Globals, inFlight.Deleted.Globals),
+		Defaults: projectSections(applied.Defaults,
+			inFlight.Created.Defaults, inFlight.Updated.Defaults, inFlight.Deleted.Defaults),
+		Certs: projectSections(applied.Certs,
+			inFlight.Created.Certs, inFlight.Updated.Certs, inFlight.Deleted.Certs),
+		CrtLists: projectSections(applied.CrtLists,
+			inFlight.Created.CrtLists, inFlight.Updated.CrtLists, inFlight.Deleted.CrtLists),
+	}
+}
+
+func projectSections[V any](
+	applied map[string]struct{},
+	created, updated, deleted map[string]V,
+) map[string]struct{} {
+	projected := make(map[string]struct{}, len(applied)+len(created)+len(updated))
+	maps.Copy(projected, applied)
+	for key := range created {
+		projected[key] = struct{}{}
+	}
+	for key := range updated {
+		projected[key] = struct{}{}
+	}
+	for key := range deleted {
+		delete(projected, key)
+	}
+	return projected
+}
+
+func mergeMapEntries(base, incoming []diffs.MapEntryDiff) []diffs.MapEntryDiff {
+	byKey := make(map[string]diffs.MapEntryDiff, len(base)+len(incoming))
+	for _, entry := range base {
+		byKey[entry.Key] = entry
+	}
+	for _, entry := range incoming {
+		byKey[entry.Key] = entry
+	}
+	entries := make([]diffs.MapEntryDiff, 0, len(byKey))
+	for _, entry := range byKey {
+		entries = append(entries, entry)
+	}
+	slices.SortFunc(entries, func(a, b diffs.MapEntryDiff) int {
+		return strings.Compare(a.Key, b.Key)
+	})
+	return entries
 }
 
 func copyMap[V any](m map[string]V) map[string]V {
@@ -324,12 +394,12 @@ func (l *applyLoop) enqueue(d diffs.HaproxyConfDiffs) {
 		l.inFlight = &merged
 		l.resetBudgetLocked()
 	default:
-		if l.pending == nil {
-			l.pending = &d
-		} else {
-			merged := merge(*l.pending, d, l.applied)
-			l.pending = &merged
+		base := diffs.HaproxyConfDiffs{}
+		if l.pending != nil {
+			base = *l.pending
 		}
+		merged := merge(base, d, l.projectedAppliedLocked())
+		l.pending = &merged
 	}
 	l.mu.Unlock()
 
@@ -341,6 +411,15 @@ func (l *applyLoop) enqueue(d diffs.HaproxyConfDiffs) {
 
 func (l *applyLoop) suspendedLocked() bool {
 	return l.attempts >= l.suspendAfter
+}
+
+// projectedAppliedLocked is the section set the in-flight set will leave once
+// it commits. Called with l.mu held.
+func (l *applyLoop) projectedAppliedLocked() appliedSections {
+	if l.inFlight == nil {
+		return l.applied
+	}
+	return projectApplied(l.applied, *l.inFlight)
 }
 
 func (l *applyLoop) idle() bool {

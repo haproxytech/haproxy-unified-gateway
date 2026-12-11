@@ -4,7 +4,7 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+//    http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -29,7 +29,6 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/stretchr/testify/require"
 )
@@ -137,47 +136,121 @@ func TestRawMapCommand(t *testing.T) {
 	}
 }
 
-// One failing map entry must not stop the pass: the entries after it are
-// still pushed, and every failure is reported. A return-on-error here is
-// what turned a single poisoned entry into collateral 404s for the innocent
-// routes sharing its batch.
-func TestSyncMapFileAccumulatesErrors(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := newTestManager(t, testManagerConfig{logger: logger})
-	one := int32(1)
-	entries := map[maps.EntryKey]*maps.EntryValue{}
-	for _, hostname := range []string{"l1/a", "l1/b", "l1/c"} {
-		entries[maps.EntryKey{Hostname: hostname}] = &maps.EntryValue{
-			DesiredValue: map[string]*maps.WeightedValue{
-				"be1": {ValueName: "be1", Weight: &one},
-			},
-		}
+func newMapsTestManager(t *testing.T, baseDir string, cfg testManagerConfig) *AppManagerImpl {
+	t.Helper()
+	if cfg.logger == nil {
+		cfg.logger = slog.New(slog.DiscardHandler)
 	}
-	mapFile := maps.NewMapFileState(t.TempDir(), "listener_route_wildcard_match.map", logger)
-	mapFile.Entries = entries
+	if cfg.mapsStorage == nil {
+		cfg.mapsStorage = storage.NewMapsStorage(cfg.logger, baseDir, storage.StructureTypeMapsDefault)
+	}
+	return newTestManager(t, cfg)
+}
 
-	var commands []string
-	exec := func(command string) (string, error) {
-		commands = append(commands, command)
-		// Not "entry not found": the set→add fallback must not fire, so
-		// each entry accounts for exactly one command.
-		return "[2]: socket is broken", nil
-	}
+func testMapKey() diffs.MapKey {
+	return diffs.MapKey{Frontend: "fe", File: "path_exact.map"}
+}
 
-	err := mgr.syncMapFile(exec, "#9", mapFile)
+func testMapPath(baseDir string, key diffs.MapKey) string {
+	return filepath.Join(baseDir, key.Frontend, key.File)
+}
 
-	if err == nil {
-		t.Fatal("syncMapFile() = nil, want the accumulated failures")
-	}
-	for _, hostname := range []string{"l1/a", "l1/b", "l1/c"} {
-		if !strings.Contains(err.Error(), hostname) {
-			t.Errorf("syncMapFile() error misses the %q entry: %q", hostname, err)
-		}
-	}
-	if len(commands) != len(entries) {
-		t.Errorf("executor ran %d commands, want %d: the entries after the first failure were never attempted: %v",
-			len(commands), len(entries), commands)
-	}
+// Entries are applied to the file's current key set: update in place, create
+// adds, delete removes, and the result is rendered canonically.
+func TestApplyMapsOnDiskAppliesEntriesToExistingFile(t *testing.T) {
+	baseDir := t.TempDir()
+	manager := newMapsTestManager(t, baseDir, testManagerConfig{
+		params: params.Params{StoreMapsOnDisk: true},
+	})
+	key := testMapKey()
+	path := testMapPath(baseDir, key)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("a.example/ be-old\nc.example/ be\n"), 0o644))
+
+	diff := diffs.MapFileDiff{Entries: []diffs.MapEntryDiff{
+		{Key: "a.example/", Op: diffs.MapUpdate, Value: "be-new"},
+		{Key: "b.example/", Op: diffs.MapCreate, Value: "be-b"},
+		{Key: "c.example/", Op: diffs.MapDelete},
+	}}
+	require.NoError(t, manager.applyMapsOnDisk(map[diffs.MapKey]diffs.MapFileDiff{key: diff}))
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "a.example/ be-new\nb.example/ be-b\n", string(content))
+}
+
+// A file the applier has never written starts from an empty base; the entries
+// are the whole file.
+func TestApplyMapsOnDiskCreatesMissingFileFromEntries(t *testing.T) {
+	baseDir := t.TempDir()
+	manager := newMapsTestManager(t, baseDir, testManagerConfig{
+		params: params.Params{StoreMapsOnDisk: true},
+	})
+	key := testMapKey()
+	diff := diffs.MapFileDiff{Entries: []diffs.MapEntryDiff{
+		{Key: "b.example/", Op: diffs.MapCreate, Value: "be-b"},
+		{Key: "a.example/", Op: diffs.MapCreate, Value: "be-a"},
+	}}
+	require.NoError(t, manager.applyMapsOnDisk(map[diffs.MapKey]diffs.MapFileDiff{key: diff}))
+
+	content, err := os.ReadFile(testMapPath(baseDir, key))
+	require.NoError(t, err)
+	require.Equal(t, "a.example/ be-a\nb.example/ be-b\n", string(content))
+}
+
+// A delivery with no entries still creates the empty placeholder the
+// configuration references.
+func TestApplyMapsOnDiskCreatesEmptyPlaceholder(t *testing.T) {
+	baseDir := t.TempDir()
+	manager := newMapsTestManager(t, baseDir, testManagerConfig{
+		params: params.Params{StoreMapsOnDisk: true},
+	})
+	key := testMapKey()
+	require.NoError(t, manager.applyMapsOnDisk(map[diffs.MapKey]diffs.MapFileDiff{key: {}}))
+
+	content, err := os.ReadFile(testMapPath(baseDir, key))
+	require.NoError(t, err)
+	require.Empty(t, content)
+}
+
+// Applying an entry that renders the same bytes must not write the file. The
+// directory is made read-only: a write would fail.
+func TestApplyMapsOnDiskDoesNotRewriteUnchangedFile(t *testing.T) {
+	baseDir := t.TempDir()
+	manager := newMapsTestManager(t, baseDir, testManagerConfig{
+		params: params.Params{StoreMapsOnDisk: true},
+	})
+	key := testMapKey()
+	path := testMapPath(baseDir, key)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("a.example/ be\n"), 0o644))
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o555))
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o755) })
+
+	diff := diffs.MapFileDiff{Entries: []diffs.MapEntryDiff{
+		{Key: "a.example/", Op: diffs.MapUpdate, Value: "be"},
+	}}
+	require.NoError(t, manager.applyMapsOnDisk(map[diffs.MapKey]diffs.MapFileDiff{key: diff}))
+}
+
+// An unsafe key or value would break the "key value\n" framing; it is skipped,
+// and the safe entries of the same delivery are still written.
+func TestApplyMapsOnDiskSkipsUnsafeEntries(t *testing.T) {
+	baseDir := t.TempDir()
+	manager := newMapsTestManager(t, baseDir, testManagerConfig{
+		params: params.Params{StoreMapsOnDisk: true},
+	})
+	key := testMapKey()
+	diff := diffs.MapFileDiff{Entries: []diffs.MapEntryDiff{
+		{Key: "bad key", Op: diffs.MapCreate, Value: "be"},
+		{Key: "good.example/", Op: diffs.MapCreate, Value: "line\nbreak"},
+		{Key: "ok.example/", Op: diffs.MapCreate, Value: "be"},
+	}}
+	require.NoError(t, manager.applyMapsOnDisk(map[diffs.MapKey]diffs.MapFileDiff{key: diff}))
+
+	content, err := os.ReadFile(testMapPath(baseDir, key))
+	require.NoError(t, err)
+	require.Equal(t, "ok.example/ be\n", string(content))
 }
 
 // mapOrderClient records whether the map file exists when the commit runs.
@@ -203,28 +276,24 @@ func (c *mapOrderClient) APIFinalCommitTransaction() error {
 // A committed configuration must never reference a missing map file: the write
 // happens before the commit, even when that commit is then refused.
 func TestApplyMapsOnDiskHappensBeforeCommit(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	state := maps.NewMapFileState(t.TempDir(), "path_exact.map", logger)
-	one := int32(1)
-	state.Entries[maps.EntryKey{Hostname: "a.example", Path: "/"}] = &maps.EntryValue{
-		DesiredValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
-		DiffValue: map[string]*maps.IntentValue{
-			"be": {WeightedValue: maps.WeightedValue{ValueName: "be", Weight: &one}, Operation: maps.Update},
-		},
-	}
-	client := &mapOrderClient{checkedPath: state.Path.FullPath(), commitErr: errors.New("refused")}
-	manager := newTestManager(t, testManagerConfig{
-		client: client, logger: logger, params: params.Params{StoreMapsOnDisk: true},
+	baseDir := t.TempDir()
+	key := testMapKey()
+	path := testMapPath(baseDir, key)
+	client := &mapOrderClient{checkedPath: path, commitErr: errors.New("refused")}
+	manager := newMapsTestManager(t, baseDir, testManagerConfig{
+		client: client, params: params.Params{StoreMapsOnDisk: true},
 	})
 	changes := diffs.HaproxyConfDiffs{
 		Created: structured.NewStructuredConf(), Updated: structured.NewStructuredConf(),
 		Deleted: structured.NewStructuredConf(),
-		Maps:    map[string]*maps.MapFileState{state.Path.FullPath(): state},
+		Maps: map[diffs.MapKey]diffs.MapFileDiff{
+			key: {Entries: []diffs.MapEntryDiff{{Key: "a.example/", Op: diffs.MapCreate, Value: "be"}}},
+		},
 	}
 
 	require.Error(t, manager.applyCfgUpdates(changes))
 	require.True(t, client.existedAtCommit, "the commit ran before the map file was written")
-	require.FileExists(t, state.Path.FullPath())
+	require.FileExists(t, path)
 }
 
 // The reverse direction: the maps directory of a deleted frontend is removed only
@@ -259,30 +328,119 @@ func TestDeletedFrontendMapsRemovedOnlyAfterCommit(t *testing.T) {
 
 // The write and push paths must stay behind the same flags as before the move:
 // a deployment that only pushes through the runtime socket must not start
-// writing files, and vice versa.
+// writing files.
 func TestApplyMapsOnDiskHonoursTheStoreFlag(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	state := maps.NewMapFileState(t.TempDir(), "path_exact.map", logger)
-	one := int32(1)
-	state.Entries[maps.EntryKey{Hostname: "a.example"}] = &maps.EntryValue{
-		DesiredValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
-		DiffValue: map[string]*maps.IntentValue{
-			"be": {WeightedValue: maps.WeightedValue{ValueName: "be", Weight: &one}, Operation: maps.Update},
-		},
-	}
-	manager := newTestManager(t, testManagerConfig{logger: logger, params: params.Params{StoreMapsOnDisk: false}})
-
-	require.NoError(t, manager.applyMapsOnDisk(map[string]*maps.MapFileState{state.Path.FullPath(): state}))
-	require.NoFileExists(t, state.Path.FullPath())
+	baseDir := t.TempDir()
+	key := testMapKey()
+	manager := newMapsTestManager(t, baseDir, testManagerConfig{
+		params: params.Params{StoreMapsOnDisk: false},
+	})
+	diff := diffs.MapFileDiff{Entries: []diffs.MapEntryDiff{
+		{Key: "a.example/", Op: diffs.MapCreate, Value: "be"},
+	}}
+	require.NoError(t, manager.applyMapsOnDisk(map[diffs.MapKey]diffs.MapFileDiff{key: diff}))
+	require.NoFileExists(t, testMapPath(baseDir, key))
 }
 
-func TestSyncMapsToRuntimeHonoursTheRuntimeFlag(t *testing.T) {
-	state := maps.NewMapFileState(t.TempDir(), "path_exact.map", slog.New(slog.DiscardHandler))
-	snapshots := map[string]*maps.MapFileState{state.Path.FullPath(): state}
+// One failing map entry must not stop the pass: the entries after it are
+// still pushed, and every failure is reported.
+func TestSyncMapFileAccumulatesErrors(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := newTestManager(t, testManagerConfig{logger: logger})
+	diff := diffs.MapFileDiff{Entries: []diffs.MapEntryDiff{
+		{Key: "l1/a", Op: diffs.MapUpdate, Value: "be1"},
+		{Key: "l1/b", Op: diffs.MapUpdate, Value: "be1"},
+		{Key: "l1/c", Op: diffs.MapUpdate, Value: "be1"},
+	}}
 
-	// A nil client would panic if the flag were ignored.
-	manager := newTestManager(t, testManagerConfig{params: params.Params{RuntimeUpdateHaproxy: false}})
-	require.NoError(t, manager.syncMapsToRuntime(snapshots))
+	var commands []string
+	exec := func(command string) (string, error) {
+		commands = append(commands, command)
+		// Not "entry not found": the set→add fallback must not fire, so
+		// each entry accounts for exactly one command.
+		return "[2]: socket is broken", nil
+	}
+
+	err := mgr.syncMapFile(exec, "#9", "path_exact.map", diff)
+
+	if err == nil {
+		t.Fatal("syncMapFile() = nil, want the accumulated failures")
+	}
+	for _, key := range []string{"l1/a", "l1/b", "l1/c"} {
+		if !strings.Contains(err.Error(), key) {
+			t.Errorf("syncMapFile() error misses the %q entry: %q", key, err)
+		}
+	}
+	if len(commands) != len(diff.Entries) {
+		t.Errorf("executor ran %d commands, want %d: the entries after the first failure were never attempted: %v",
+			len(commands), len(diff.Entries), commands)
+	}
+}
+
+// Deletes use del map; creates and updates use set map, with the add fallback
+// when the entry is not in the runtime map yet.
+func TestSyncMapFileSendsOneCommandPerOperation(t *testing.T) {
+	mgr := newTestManager(t, testManagerConfig{logger: slog.New(slog.DiscardHandler)})
+	diff := diffs.MapFileDiff{Entries: []diffs.MapEntryDiff{
+		{Key: "a.example/", Op: diffs.MapCreate, Value: "be-a"},
+		{Key: "b.example/", Op: diffs.MapUpdate, Value: "be-b"},
+		{Key: "c.example/", Op: diffs.MapDelete},
+	}}
+
+	var commands []string
+	exec := func(command string) (string, error) {
+		commands = append(commands, command)
+		return "", nil
+	}
+	require.NoError(t, mgr.syncMapFile(exec, "#9", "path_exact.map", diff))
+	require.Equal(t, []string{
+		"set map #9 a.example/ be-a",
+		"set map #9 b.example/ be-b",
+		"del map #9 c.example/",
+	}, commands)
+}
+
+// An entry missing from the runtime map is added after set refuses it.
+func TestSyncMapFileFallsBackToAdd(t *testing.T) {
+	mgr := newTestManager(t, testManagerConfig{logger: slog.New(slog.DiscardHandler)})
+	diff := diffs.MapFileDiff{Entries: []diffs.MapEntryDiff{
+		{Key: "a.example/", Op: diffs.MapCreate, Value: "be"},
+	}}
+
+	var commands []string
+	exec := func(command string) (string, error) {
+		commands = append(commands, command)
+		if strings.HasPrefix(command, "set map") {
+			return "[1]: entry not found", nil
+		}
+		return "", nil
+	}
+	require.NoError(t, mgr.syncMapFile(exec, "#9", "path_exact.map", diff))
+	require.Equal(t, []string{
+		"set map #9 a.example/ be",
+		"add map #9 a.example/ be",
+	}, commands)
+}
+
+// mapPushSet builds a set whose one map key resolves to /maps/fe/path_exact.map
+// in the test storage and in the runtime fake.
+func mapPushSet() (diffs.HaproxyConfDiffs, diffs.MapKey) {
+	key := diffs.MapKey{Frontend: "fe", File: "path_exact.map"}
+	return diffs.HaproxyConfDiffs{
+		Created: structured.NewStructuredConf(), Updated: structured.NewStructuredConf(),
+		Deleted: structured.NewStructuredConf(),
+		Maps: map[diffs.MapKey]diffs.MapFileDiff{
+			key: {Entries: []diffs.MapEntryDiff{{Key: "a.example/", Op: diffs.MapUpdate, Value: "be"}}},
+		},
+	}, key
+}
+
+func newMapPushTestManager(t *testing.T, cfg testManagerConfig) *AppManagerImpl {
+	t.Helper()
+	logger := slog.New(slog.DiscardHandler)
+	cfg.logger = logger
+	cfg.mapsStorage = storage.NewMapsStorage(logger, "/maps", storage.StructureTypeMapsDefault)
+	return newTestManager(t, cfg)
 }
 
 // The map IDs come from one show maps. A failure there must fail the pass so the
@@ -300,18 +458,45 @@ func (f *showFailingMapRuntime) ExecuteRaw(string) (string, error) {
 }
 
 func TestSyncMapsToRuntimeFailsWhenShowMapsFails(t *testing.T) {
-	state := maps.NewMapFileState(t.TempDir(), "path_exact.map", slog.New(slog.DiscardHandler))
-	one := int32(1)
-	state.Entries[maps.EntryKey{Hostname: "a.example"}] = &maps.EntryValue{
-		DesiredValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
-	}
+	changes, _ := mapPushSet()
 	runtime := &showFailingMapRuntime{}
-	manager := newTestManager(t, testManagerConfig{
+	manager := newMapPushTestManager(t, testManagerConfig{
 		params: params.Params{RuntimeUpdateHaproxy: true}, mapRuntime: runtime,
 	})
 
-	require.Error(t, manager.syncMapsToRuntime(map[string]*maps.MapFileState{state.Path.FullPath(): state}))
+	require.Error(t, manager.syncMapsToRuntime(changes.Maps))
 	require.Zero(t, runtime.execs, "no entry is pushed without the map IDs")
+}
+
+// A map the running process has not loaded yet is left to the reload; an
+// unknown map must not fail the pass.
+type recordingMapRuntime struct {
+	shown models.Maps
+	execs []string
+}
+
+func (r *recordingMapRuntime) ShowMaps() (models.Maps, error) { return r.shown, nil }
+
+func (r *recordingMapRuntime) ExecuteRaw(command string) (string, error) {
+	r.execs = append(r.execs, command)
+	return "", nil
+}
+
+func TestSyncMapsToRuntimeSkipsAMapTheProcessDoesNotLoad(t *testing.T) {
+	changes, _ := mapPushSet()
+	runtime := &recordingMapRuntime{shown: models.Maps{{ID: "9", File: "/other/map.map"}}}
+	manager := newMapPushTestManager(t, testManagerConfig{
+		params: params.Params{RuntimeUpdateHaproxy: true}, mapRuntime: runtime,
+	})
+	require.NoError(t, manager.syncMapsToRuntime(changes.Maps))
+	require.Empty(t, runtime.execs)
+}
+
+func TestSyncMapsToRuntimeHonoursTheRuntimeFlag(t *testing.T) {
+	changes, _ := mapPushSet()
+	// A nil client would panic if the flag were ignored.
+	manager := newTestManager(t, testManagerConfig{params: params.Params{RuntimeUpdateHaproxy: false}})
+	require.NoError(t, manager.syncMapsToRuntime(changes.Maps))
 }
 
 // A failed runtime map push is an optimization failure, not an apply failure:
@@ -319,7 +504,7 @@ func TestSyncMapsToRuntimeFailsWhenShowMapsFails(t *testing.T) {
 type failingMapRuntime struct{}
 
 func (*failingMapRuntime) ShowMaps() (models.Maps, error) {
-	return models.Maps{{ID: "9", File: "/maps/path_exact.map"}}, nil
+	return models.Maps{{ID: "9", File: "/maps/fe/path_exact.map"}}, nil
 }
 
 func (*failingMapRuntime) ExecuteRaw(string) (string, error) {
@@ -353,26 +538,11 @@ func (*failingReloadProcess) Service(string) (string, error) {
 	return "", errors.New("reload refused")
 }
 
-func mapPushSet() (diffs.HaproxyConfDiffs, *maps.MapFileState) {
-	logger := slog.New(slog.DiscardHandler)
-	state := maps.NewMapFileState("/maps", "path_exact.map", logger)
-	one := int32(1)
-	state.Entries[maps.EntryKey{Hostname: "a.example", Path: "/"}] = &maps.EntryValue{
-		DesiredValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
-	}
-	return diffs.HaproxyConfDiffs{
-		Created: structured.NewStructuredConf(), Updated: structured.NewStructuredConf(),
-		Deleted: structured.NewStructuredConf(),
-		Maps:    map[string]*maps.MapFileState{state.Path.FullPath(): state},
-	}, state
-}
-
 func TestAFailedMapPushFallsBackToAReload(t *testing.T) {
-	logger := slog.New(slog.DiscardHandler)
-	recorder := reload.NewRecorder(logger)
+	recorder := reload.NewRecorder(slog.New(slog.DiscardHandler))
 	process := &reloadRecordingProcess{}
-	manager := newTestManager(t, testManagerConfig{
-		client: &mapPushTestClient{}, process: process, logger: logger, reload: recorder,
+	manager := newMapPushTestManager(t, testManagerConfig{
+		client: &mapPushTestClient{}, process: process, reload: recorder,
 		params: params.Params{RuntimeUpdateHaproxy: true}, mapRuntime: &failingMapRuntime{},
 	})
 	changes, _ := mapPushSet()
@@ -384,11 +554,10 @@ func TestAFailedMapPushFallsBackToAReload(t *testing.T) {
 }
 
 func TestAFailedMapPushAndFailedReloadFailsTheAttempt(t *testing.T) {
-	logger := slog.New(slog.DiscardHandler)
-	manager := newTestManager(t, testManagerConfig{
-		client: &mapPushTestClient{}, process: &failingReloadProcess{}, logger: logger,
-		reload: reload.NewRecorder(logger), params: params.Params{RuntimeUpdateHaproxy: true},
-		mapRuntime: &failingMapRuntime{},
+	manager := newMapPushTestManager(t, testManagerConfig{
+		client: &mapPushTestClient{}, process: &failingReloadProcess{},
+		reload: reload.NewRecorder(slog.New(slog.DiscardHandler)),
+		params: params.Params{RuntimeUpdateHaproxy: true}, mapRuntime: &failingMapRuntime{},
 	})
 	changes, _ := mapPushSet()
 

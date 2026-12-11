@@ -3,9 +3,9 @@ package haproxy
 import (
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/stretchr/testify/require"
@@ -266,19 +266,20 @@ func TestResolveEntryLazyInit(t *testing.T) {
 // configuration loads for it, including the empty placeholders no route
 // touched. A frontend re-created after an earlier set removed it cannot rely on
 // its files still being on disk, and the commit refuses a missing pattern file.
-func TestMapSnapshotsCoverEveryFileOfACreatedFrontend(t *testing.T) {
+func TestMapDiffsCoverEveryFileOfACreatedFrontend(t *testing.T) {
 	mgr := newTestHaproxyConfMgr(t)
 	mgr.params.StoreMapsOnDisk = true
 	const frontendName = "hug_http_8080"
 	mgr.configuration.diffs.Created.Frontends[frontendName] = testFrontend(frontendName)
 
-	snapshots := mgr.firstSync.routeManager.buildMapSnapshots()
+	mapDiffs := mgr.firstSync.routeManager.buildMapDiffs()
 
-	names := make([]string, 0, len(snapshots))
-	for _, snapshot := range snapshots {
-		require.Equal(t, frontendName, filepath.Base(snapshot.Path.Dir),
-			"every snapshot belongs to the frontend the set declares")
-		names = append(names, snapshot.Path.FileName)
+	names := make([]string, 0, len(mapDiffs))
+	for key, fileDiff := range mapDiffs {
+		require.Equal(t, frontendName, key.Frontend,
+			"every diff belongs to the frontend the set declares")
+		require.Empty(t, fileDiff.Entries, "an untouched placeholder carries no entries")
+		names = append(names, key.File)
 	}
 	expected := make([]string, 0, len(storage.MapFilesTypes))
 	for _, mapType := range storage.MapFilesTypes {
@@ -288,8 +289,53 @@ func TestMapSnapshotsCoverEveryFileOfACreatedFrontend(t *testing.T) {
 		"every map file the configuration references is delivered for a created frontend")
 
 	mgr.params.StoreMapsOnDisk = false
-	require.Empty(t, mgr.firstSync.routeManager.buildMapSnapshots(),
-		"a runtime-only deployment gets no file snapshots")
+	require.Empty(t, mgr.firstSync.routeManager.buildMapDiffs(),
+		"a runtime-only deployment gets no placeholder delivery")
+}
+
+// The conversion describes only what changed: an entry with no pending intent
+// is absent, and the operation comes from the state before the cycle.
+func TestBuildMapFileDiffReportsChangedKeysOnly(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	state := maps.NewMapFileState("/maps", "path_exact.map", logger)
+	one := int32(1)
+	state.Entries[maps.EntryKey{Hostname: "a.example", Path: "/"}] = &maps.EntryValue{
+		DesiredValue: map[string]*maps.WeightedValue{"be-new": {ValueName: "be-new", Weight: &one}},
+		DiffValue: map[string]*maps.IntentValue{
+			"be-new": {WeightedValue: maps.WeightedValue{ValueName: "be-new", Weight: &one}, Operation: maps.Create},
+		},
+	}
+	state.Entries[maps.EntryKey{Hostname: "b.example", Path: "/"}] = &maps.EntryValue{
+		CurrentValue: map[string]*maps.WeightedValue{"be-old": {ValueName: "be-old", Weight: &one}},
+		DesiredValue: map[string]*maps.WeightedValue{"be-new": {ValueName: "be-new", Weight: &one}},
+		DiffValue: map[string]*maps.IntentValue{
+			"be-new": {WeightedValue: maps.WeightedValue{ValueName: "be-new", Weight: &one}, Operation: maps.Update},
+		},
+	}
+	state.Entries[maps.EntryKey{Hostname: "c.example", Path: "/"}] = &maps.EntryValue{
+		CurrentValue: map[string]*maps.WeightedValue{"be-old": {ValueName: "be-old", Weight: &one}},
+		DiffValue: map[string]*maps.IntentValue{
+			"be-old": {WeightedValue: maps.WeightedValue{ValueName: "be-old", Weight: &one}, Operation: maps.Delete},
+		},
+	}
+	state.Entries[maps.EntryKey{Hostname: "unchanged.example", Path: "/"}] = &maps.EntryValue{
+		CurrentValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
+		DesiredValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
+	}
+	state.Entries[maps.EntryKey{Hostname: "bad key", Path: "/"}] = &maps.EntryValue{
+		DesiredValue: map[string]*maps.WeightedValue{"be": {ValueName: "be", Weight: &one}},
+		DiffValue: map[string]*maps.IntentValue{
+			"be": {WeightedValue: maps.WeightedValue{ValueName: "be", Weight: &one}, Operation: maps.Create},
+		},
+	}
+
+	fileDiff := buildMapFileDiff(state, logger)
+
+	require.Equal(t, []diffs.MapEntryDiff{
+		{Key: "a.example/", Op: diffs.MapCreate, Value: "be-new"},
+		{Key: "b.example/", Op: diffs.MapUpdate, Value: "be-new"},
+		{Key: "c.example/", Op: diffs.MapDelete, Value: ""},
+	}, fileDiff.Entries, "only changed, safe keys are reported, sorted by key")
 }
 
 // A missing map file must be sent to the applier so it can create the empty

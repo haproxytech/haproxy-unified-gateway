@@ -17,10 +17,21 @@ package storage
 import (
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// A logical map key resolves to the path of this storage's layout.
+func TestMapFilePathMatchesTheLayout(t *testing.T) {
+	baseDir := t.TempDir()
+	nested := NewMapsStorage(slog.Default(), baseDir, StructureTypeMapsDefault)
+	require.Equal(t, filepath.Join(baseDir, "fe", "path_exact.map"), nested.MapFilePath("fe", "path_exact.map"))
+
+	flat := NewMapsStorage(slog.Default(), baseDir, StructureTypeMapsFlat)
+	require.Equal(t, filepath.Join(baseDir, "fe_path_exact.map"), flat.MapFilePath("fe", "fe_path_exact.map"))
+}
 
 // A failed removal must leave the in-memory state in place so a retry still
 // finds the files; a successful retry then drops it.
