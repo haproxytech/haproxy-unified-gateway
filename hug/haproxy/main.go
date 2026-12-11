@@ -353,34 +353,34 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 
 	h.cleanupCommittedState(haproxyCfgDiffs, deletedFrontends)
 
-	// -----------------
-	// Reload ?
+	return h.settleCommittedSet(haproxyCfgDiffs, haproxyTechDefaults)
+}
+
+// settleCommittedSet makes the committed configuration live.
+//
+// The reload comes before the runtime pushes because it loads the committed file
+// and the map and certificate files written before the commit: the pushes would
+// only repeat that work. Doing them first also puts the runtime socket between
+// the commit and the reload, and a socket that stops answering (client-native's
+// read loop returns an empty result when its 30s deadline expires) delays the
+// configuration the data plane is waiting for.
+func (h *AppManagerImpl) settleCommittedSet(
+	d diffs.HaproxyConfDiffs, haproxyTechDefaults *models.Defaults,
+) error {
 	// ReloadNeed carries an embedder's reload intent for this set. The applier's
 	// own reasons live in its recorder; a failed reload fails the attempt, and
 	// the replay converges through the API client's create-as-edit and
 	// absent-delete tolerance.
-	//
-	// The reload comes before the runtime pushes because it loads the committed
-	// file and the map and certificate files written before the commit: the
-	// pushes would only repeat that work. Doing them first also puts the runtime
-	// socket between the commit and the reload, and a socket that stops answering
-	// (client-native's read loop returns an empty result when its 30s deadline
-	// expires) delays the configuration the data plane is waiting for.
-	if h.reload.NeedReload() || haproxyCfgDiffs.ReloadNeed {
-		if err = h.reloadIfNeeded(); err != nil {
-			return err
-		}
-		return nil
+	if h.reload.NeedReload() || d.ReloadNeed {
+		return h.reloadIfNeeded()
 	}
 
-	h.applyRuntimeSideEffects(haproxyCfgDiffs, haproxyTechDefaults)
+	h.applyRuntimeSideEffects(d, haproxyTechDefaults)
 
 	// A runtime push may have forced the reload: the committed file is then the
 	// only repair left for the process.
 	if h.reload.NeedReload() {
-		if err = h.reloadIfNeeded(); err != nil {
-			return err
-		}
+		return h.reloadIfNeeded()
 	}
 
 	return nil
