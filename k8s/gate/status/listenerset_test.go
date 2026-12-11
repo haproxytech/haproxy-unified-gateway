@@ -33,7 +33,12 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
-func testExtractGVK(client.Object) schema.GroupVersionKind {
+func testExtractGVK(obj client.Object) schema.GroupVersionKind {
+	if _, ok := obj.(*gatewayv1.Gateway); ok {
+		return schema.GroupVersionKind{
+			Group: gatewayv1.GroupVersion.Group, Version: gatewayv1.GroupVersion.Version, Kind: "Gateway",
+		}
+	}
 	return schema.GroupVersionKind{}
 }
 
