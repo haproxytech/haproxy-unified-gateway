@@ -39,14 +39,17 @@ func (b *HaproxyConfMgrImpl) processVirtualListener() error {
 	// VirtualListeners are mapped 1 to 1 with Frontends,
 	// so we can directly create/update/delete Frontends while processing VirtualListeners
 	for vlName, vListener := range b.controllerStore.GateTree.VirtualListeners {
+		// An unchanged VirtualListener is processed too: one of its listeners
+		// may only now be programmed, so the listener hostname maps filled when
+		// the VirtualListener last changed did not include it, and nothing else
+		// would refill them. The frontend upsert is a no-op when the model did
+		// not change; the listener maps are applied idempotently.
 		switch vListener.Status {
-		case store.StatusUnchanged:
-			continue
-		case store.StatusUpserted:
-			err := b.onUpsertedVirtualListener(vlName, vListener)
-			errors.Add(err)
 		case store.StatusDeleted:
 			err := b.onDeletedVirtualListener(vlName, vListener)
+			errors.Add(err)
+		default:
+			err := b.onUpsertedVirtualListener(vlName, vListener)
 			errors.Add(err)
 		}
 	}
