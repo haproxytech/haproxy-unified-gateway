@@ -95,15 +95,12 @@ tasks:
       # process has to be given the same answer.
       - |
         KUBECONFIG={{.kubeconfig}} $(check-go-tool {{.KIND}}) export kubeconfig --name {{.CLUSTER_NAME}}
-      # A second provider is not a second address: it competes for the same host ports.
-      # Asked by name, not from the pidfile: a pidfile left by a dead attempt would refuse a
-      # start that is legitimate, and $! is not the provider's pid (see below).
-      - |
-        running=$(pgrep -f 'cloud-provider-kind.*--gateway-channel=disabled' | head -1 || true)
-        if [ -n "$running" ]; then
-          echo "cloud-provider-kind already running (pid=$running); run kind-cloud-provider-stop first"
-          exit 1
-        fi
+      # Start is stop-then-start. A provider left by an earlier shell, or the
+      # proxy containers it created before a host restart, keep the host ports
+      # and advertise addresses the new worker cannot serve; clearing them
+      # first is what makes this task idempotent and lets one invocation
+      # recover a cluster whose provider died with the machine.
+      - task: kind-cloud-provider-stop
       # Appended, not truncated: the previous attempt's log is the evidence of why this one
       # may not work, and overwriting it is what made this fail silently before.
       - |
@@ -114,7 +111,7 @@ tasks:
       # earlier version of this check report a healthy provider as dead.
       - |
         sleep 3
-        provider_pid=$(pgrep -f 'cloud-provider-kind.*--gateway-channel=disabled' | head -1 || true)
+        provider_pid=$(pgrep -x cloud-provider- | head -1 || true)
         if [ -z "$provider_pid" ]; then
           echo "cloud-provider-kind is not running; last lines of {{.logfile}}:"
           tail -n 20 {{.logfile}}
@@ -126,21 +123,26 @@ tasks:
         echo "  check it is addressing Services: docker ps --filter name=kindccm; kubectl get svc -A | rg -i loadbalancer"
 
   kind-cloud-provider-stop:
-    desc: "stop cloud-provider-kind background process, and its orphaned Envoy proxies"
+    desc: "stop cloud-provider-kind background process, and its orphaned proxy containers"
     vars:
       pidfile: "/tmp/cloud-provider-kind-{{.CLUSTER_NAME}}.pid"
     cmds:
       - |
-        pkill -f cloud-provider-kind 2>/dev/null || true
+        # Match the process name, not the full command line: a -f pattern also
+        # matches the shell running this task and kills it before it can start
+        # the replacement.
+        pkill -x cloud-provider- 2>/dev/null || true
         rm -f {{.pidfile}}
       # The proxies are containers with a restart policy: they outlive the process that
       # created them, and they hold the host ports a new provider needs. An orphan left
-      # behind is why a restarted provider cannot publish an address at all.
+      # behind is why a restarted provider cannot publish an address at all. Only this
+      # cluster's proxies are removed: another kind cluster's provider may share the
+      # host, and its addresses are not ours to drop.
       - |
-        orphans=$(docker ps -aq --filter name=kindccm- 2>/dev/null || true)
+        orphans=$(docker ps -aq --filter "label=io.x-k8s.cloud-provider-kind.cluster={{.CLUSTER_NAME}}" 2>/dev/null || true)
         if [ -n "$orphans" ]; then
           docker rm -f $orphans >/dev/null
-          echo "removed $(echo $orphans | wc -w) orphaned cloud-provider-kind proxy container(s)"
+          echo "removed $(echo $orphans | wc -w) orphaned cloud-provider-kind proxy container(s) for {{.CLUSTER_NAME}}"
         fi
         echo "cloud-provider-kind stopped"
 
@@ -250,6 +252,17 @@ tasks:
       - task: kind-build-controller-image-dev
       - task: delimiter
       - cmd: $(check-go-tool {{.KIND}}) load docker-image haproxytech/haproxy-unified-gateway:latest --name={{.CLUSTER_NAME}}
+      - task: delimiter
+      # The CRD refresh job is a one-shot Kubernetes Job: applying it again does
+      # nothing once it completed. Delete it first so the freshly loaded image
+      # installs the CRDs it embeds; without this, a controller built from a
+      # newer tree starts against the old CRD set and panic-loops on the kinds
+      # it cannot watch (e.g. Frontend/FrontendPolicy).
+      - echo "refreshing CRDs ..."
+      - /{{.kubectl}} delete job haproxy-unified-gateway-crd -n haproxy-unified-gateway --ignore-not-found --wait=true
+      - /{{.kubectl}} apply -f {{.CONFIG_DIR}}/crd-update/rbac.yaml
+      - /{{.kubectl}} apply -f {{.CONFIG_DIR}}/crd-update/job-crd.yaml
+      - /{{.kubectl}} wait --for=condition=complete --timeout=120s job/haproxy-unified-gateway-crd -n haproxy-unified-gateway
       - task: delimiter
       - echo "deploying Controller ..."
       - /{{.kubectl}} apply -f {{.CONFIG_DIR}}/hug/rbac.yaml
