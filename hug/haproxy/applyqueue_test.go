@@ -15,12 +15,12 @@
 package haproxy
 
 import (
-	"log/slog"
+	"context"
 	"testing"
+	"time"
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
@@ -142,27 +142,94 @@ func TestMergeKeepsTheNewestBackendContent(t *testing.T) {
 	require.Equal(t, "http", got.Updated.Backends["be"].Mode, "a committed backend is updated, not created")
 }
 
-// A set waiting behind an in-flight apply must keep its map payload: Gate has
-// already reset its map state, so a dropped snapshot is never re-emitted.
-func TestMergeKeepsTheMapPayload(t *testing.T) {
+func mapDiffSet(key diffs.MapKey, entries ...diffs.MapEntryDiff) diffs.HaproxyConfDiffs {
+	d := emptyDiffs()
+	d.Maps = map[diffs.MapKey]diffs.MapFileDiff{key: {Entries: entries}}
+	return d
+}
+
+// A set waiting behind an in-flight apply must keep every pending map entry:
+// Gate has already reset its map state, so a dropped entry is never re-emitted.
+func TestMergeKeepsPendingMapEntries(t *testing.T) {
 	applied := appliedSections{}
-	base := emptyDiffs()
-	base.Maps = map[string]*maps.MapFileState{
-		"/maps/first.map": maps.NewMapFileState("/maps", "first.map", slog.New(slog.DiscardHandler)),
-	}
-	incoming := emptyDiffs()
-	incoming.Maps = map[string]*maps.MapFileState{
-		"/maps/second.map": maps.NewMapFileState("/maps", "second.map", slog.New(slog.DiscardHandler)),
-	}
+	first := diffs.MapKey{Frontend: "fe", File: "first.map"}
+	second := diffs.MapKey{Frontend: "fe", File: "second.map"}
+	base := mapDiffSet(first, diffs.MapEntryDiff{Key: "a", Op: diffs.MapCreate, Value: "be1"})
+	incoming := mapDiffSet(second, diffs.MapEntryDiff{Key: "b", Op: diffs.MapCreate, Value: "be2"})
 
 	got := merge(base, incoming, applied)
-	require.Contains(t, got.Maps, "/maps/first.map")
-	require.Contains(t, got.Maps, "/maps/second.map")
+	require.Contains(t, got.Maps, first, "the in-flight file is kept")
+	require.Contains(t, got.Maps, second, "the incoming file is kept")
 
-	// The newest content for the same path wins.
-	newest := maps.NewMapFileState("/maps", "first.map", slog.New(slog.DiscardHandler))
-	newest.PlainValues = true
-	incoming.Maps["/maps/first.map"] = newest
-	got = merge(base, incoming, applied)
-	require.True(t, got.Maps["/maps/first.map"].PlainValues, "the incoming snapshot must replace the base one")
+	// A newer diff touching another key of the same file must not drop the
+	// pending entry: the newer entries are relative to Gate's cumulative state.
+	newerOtherKey := mapDiffSet(first, diffs.MapEntryDiff{Key: "b", Op: diffs.MapCreate, Value: "be2"})
+	got = merge(base, newerOtherKey, applied)
+	require.Equal(t, []diffs.MapEntryDiff{
+		{Key: "a", Op: diffs.MapCreate, Value: "be1"},
+		{Key: "b", Op: diffs.MapCreate, Value: "be2"},
+	}, got.Maps[first].Entries)
+
+	// A newer delete wins over a pending create for the same key.
+	newerDelete := mapDiffSet(first, diffs.MapEntryDiff{Key: "a", Op: diffs.MapDelete})
+	got = merge(base, newerDelete, applied)
+	require.Equal(t, []diffs.MapEntryDiff{{Key: "a", Op: diffs.MapDelete}}, got.Maps[first].Entries)
+
+	// Delivering the file as an empty placeholder does not drop pending entries.
+	placeholder := emptyDiffs()
+	placeholder.Maps = map[diffs.MapKey]diffs.MapFileDiff{first: {}}
+	got = merge(base, placeholder, applied)
+	require.Equal(t, base.Maps[first].Entries, got.Maps[first].Entries)
+}
+
+// A set queued behind an in-flight one is resolved against the state that will
+// exist once the in-flight set commits. Otherwise a frontend the in-flight set
+// creates is queued as an update and the applier sends edit for a missing
+// object -- or a frontend it deletes is queued as an update and never removed.
+func TestEnqueueResolvesAgainstTheInFlightEffect(t *testing.T) {
+	frontend := func(direction, name string) diffs.HaproxyConfDiffs {
+		d := emptyDiffs()
+		switch direction {
+		case "created":
+			d.Created.Frontends[name] = &models.Frontend{Name: name}
+		case "updated":
+			d.Updated.Frontends[name] = &models.Frontend{Name: name}
+		case "deleted":
+			d.Deleted.Frontends[name] = &models.Frontend{Name: name}
+		}
+		return d
+	}
+
+	t.Run("in-flight create keeps the newer update an update", func(t *testing.T) {
+		loop := newApplyLoop(appliedSections{}, func(context.Context, diffs.HaproxyConfDiffs) error { return nil },
+			func(diffs.HaproxyConfDiffs, error) {}, time.Now)
+		loop.enqueue(frontend("created", "fe"))
+		loop.enqueue(frontend("updated", "fe"))
+
+		require.Contains(t, loop.pending.Updated.Frontends, "fe",
+			"the in-flight creation will exist by the time the update is applied")
+		require.NotContains(t, loop.pending.Created.Frontends, "fe")
+	})
+
+	t.Run("in-flight create, incoming delete is kept", func(t *testing.T) {
+		loop := newApplyLoop(appliedSections{}, func(context.Context, diffs.HaproxyConfDiffs) error { return nil },
+			func(diffs.HaproxyConfDiffs, error) {}, time.Now)
+		loop.enqueue(frontend("created", "fe"))
+		loop.enqueue(frontend("deleted", "fe"))
+
+		require.Contains(t, loop.pending.Deleted.Frontends, "fe",
+			"the deletion must not be dropped because the in-flight creation is not committed yet")
+	})
+
+	t.Run("in-flight delete, incoming update becomes create", func(t *testing.T) {
+		applied := appliedSections{Frontends: map[string]struct{}{"fe": {}}}
+		loop := newApplyLoop(applied, func(context.Context, diffs.HaproxyConfDiffs) error { return nil },
+			func(diffs.HaproxyConfDiffs, error) {}, time.Now)
+		loop.enqueue(frontend("deleted", "fe"))
+		loop.enqueue(frontend("updated", "fe"))
+
+		require.Contains(t, loop.pending.Created.Frontends, "fe",
+			"the update must resolve as a create after the in-flight deletion")
+		require.NotContains(t, loop.pending.Updated.Frontends, "fe")
+	})
 }

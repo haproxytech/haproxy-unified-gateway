@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/haproxytech/client-native/v6/configuration"
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
@@ -484,6 +485,13 @@ func (h *AppManagerImpl) processCreate(created structured.Structured, mergeState
 		}
 
 		err := h.client.FrontendCreate(*createdFE)
+		// The queue resolves a set's direction against the last committed
+		// configuration, which can lag the set being retried. Create-as-edit keeps
+		// the attempt converging instead of looping on a section that already
+		// exists.
+		if errors.Is(err, configuration.ErrObjectAlreadyExists) {
+			err = h.client.FrontendEdit(*createdFE)
+		}
 		if err != nil {
 			h.logger.LogAttrs(
 				context.Background(), slog.LevelError, "failed to create frontend",
@@ -503,6 +511,9 @@ func (h *AppManagerImpl) processCreate(created structured.Structured, mergeState
 		}
 
 		err := h.client.BackendCreate(*createdBE)
+		if errors.Is(err, configuration.ErrObjectAlreadyExists) {
+			err = h.client.BackendEdit(*createdBE)
+		}
 		if err != nil {
 			h.logger.LogAttrs(
 				context.Background(), slog.LevelError, "failed to create backend",
@@ -552,6 +563,12 @@ func (h *AppManagerImpl) processDelete(deletedSections structured.Structured) (m
 	// Frontends
 	for feName := range deletedSections.Frontends {
 		err := h.client.FrontendDelete(feName)
+		// A deletion of a section the committed configuration does not hold is a
+		// no-op. Its maps directory still needs removal, so record it.
+		if errors.Is(err, configuration.ErrObjectDoesNotExist) {
+			deletedFrontends[feName] = struct{}{}
+			continue
+		}
 		if err != nil {
 			h.logger.LogAttrs(
 				context.Background(), slog.LevelError, "failed to delete frontend",
@@ -569,6 +586,9 @@ func (h *AppManagerImpl) processDelete(deletedSections structured.Structured) (m
 	// Backends
 	for beName := range deletedSections.Backends {
 		err := h.client.BackendDelete(beName)
+		if errors.Is(err, configuration.ErrObjectDoesNotExist) {
+			continue
+		}
 		if err != nil {
 			h.logger.LogAttrs(
 				context.Background(), slog.LevelError, "failed to delete backend",
@@ -715,6 +735,12 @@ func (h *AppManagerImpl) processUpdate(updated structured.Structured, mergeStrat
 		// If so, no need to reload
 
 		err := h.client.FrontendEdit(*updatedFE)
+		// The committed configuration can lag the set's resolved direction: the
+		// section it carries as an update may not exist yet. Edit-as-create keeps
+		// the attempt converging.
+		if errors.Is(err, configuration.ErrObjectDoesNotExist) {
+			err = h.client.FrontendCreate(*updatedFE)
+		}
 		if err != nil {
 			h.logger.LogAttrs(
 				context.Background(), slog.LevelError, "failed to edit frontend",
@@ -736,6 +762,9 @@ func (h *AppManagerImpl) processUpdate(updated structured.Structured, mergeStrat
 		// If so, no need to reload
 
 		err := h.client.BackendEdit(*updatedBE)
+		if errors.Is(err, configuration.ErrObjectDoesNotExist) {
+			err = h.client.BackendCreate(*updatedBE)
+		}
 		if err != nil {
 			h.logger.LogAttrs(
 				context.Background(), slog.LevelError, "failed to edit backend",

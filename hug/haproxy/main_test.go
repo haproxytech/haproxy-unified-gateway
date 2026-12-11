@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/haproxytech/client-native/v6/configuration"
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
@@ -54,6 +55,10 @@ func (f *fakeMapsStorage) DeleteMapsDirectoryForFrontend(frontendName string) er
 }
 
 func (*fakeMapsStorage) RemoveOrphanMapsDirectories([]string) error { return nil }
+
+func (*fakeMapsStorage) MapFilePath(frontendName, fileName string) string {
+	return fmt.Sprintf("/maps/%s/%s", frontendName, fileName)
+}
 
 type testManagerConfig struct {
 	client                api.HAProxyClient
@@ -247,4 +252,65 @@ func TestAppManagerWiresThePendingRemovalRetry(t *testing.T) {
 
 	require.Eventually(t, func() bool { return !manager.hasPendingServerRemovals() },
 		time.Second, time.Millisecond, "the idle hook never retried the pending removal")
+}
+
+// directionFakeClient records frontend operations and returns the configured
+// errors. Embedding the interface keeps the fake to the methods a test uses.
+type directionFakeClient struct {
+	api.HAProxyClient
+	edited  []string
+	created []string
+	deleted []string
+
+	editErr   error
+	createErr error
+	deleteErr error
+}
+
+func (c *directionFakeClient) FrontendEdit(frontend models.Frontend) error {
+	c.edited = append(c.edited, frontend.Name)
+	return c.editErr
+}
+
+func (c *directionFakeClient) FrontendCreate(frontend models.Frontend) error {
+	c.created = append(c.created, frontend.Name)
+	return c.createErr
+}
+
+func (c *directionFakeClient) FrontendDelete(name string) error {
+	c.deleted = append(c.deleted, name)
+	return c.deleteErr
+}
+
+func TestProcessUpdateCreatesAFrontendTheConfigDoesNotHold(t *testing.T) {
+	client := &directionFakeClient{editErr: configuration.ErrObjectDoesNotExist}
+	manager := &AppManagerImpl{client: client, logger: slog.New(slog.DiscardHandler)}
+	updated := structured.NewStructuredConf()
+	updated.Frontends["fe"] = &models.Frontend{Name: "fe"}
+
+	require.NoError(t, manager.processUpdate(updated, diffs.MergeStrategies{}),
+		"an update of a frontend absent from the committed config is applied as a create")
+	require.Equal(t, []string{"fe"}, client.created)
+}
+
+func TestProcessCreateEditsAFrontendThatAlreadyExists(t *testing.T) {
+	client := &directionFakeClient{createErr: configuration.ErrObjectAlreadyExists}
+	manager := &AppManagerImpl{client: client, logger: slog.New(slog.DiscardHandler)}
+	created := structured.NewStructuredConf()
+	created.Frontends["fe"] = &models.Frontend{Name: "fe"}
+
+	require.NoError(t, manager.processCreate(created, diffs.MergeStrategies{}),
+		"a create of a frontend already in the committed config is applied as an edit")
+	require.Equal(t, []string{"fe"}, client.edited)
+}
+
+func TestProcessDeleteToleratesAMissingFrontend(t *testing.T) {
+	client := &directionFakeClient{deleteErr: configuration.ErrObjectDoesNotExist}
+	manager := &AppManagerImpl{client: client, logger: slog.New(slog.DiscardHandler)}
+	deleted := structured.NewStructuredConf()
+	deleted.Frontends["fe"] = &models.Frontend{Name: "fe"}
+
+	deletedFrontends, err := manager.processDelete(deleted)
+	require.NoError(t, err, "deleting a frontend absent from the committed config is a no-op")
+	require.Contains(t, deletedFrontends, "fe", "its maps directory still needs removal")
 }

@@ -34,6 +34,9 @@ type mapFileLayout interface {
 	fileFor(frontendName, mapType string) (bucket string, path futils.FilePath)
 	// bucket returns the in-memory key of a frontend.
 	bucket(frontendName string) string
+	// pathForFile is fileFor for an already-named file, used to resolve a
+	// logical map key back to its on-disk path.
+	pathForFile(frontendName, fileName string) string
 	// ownerOf reports which frontend a base-directory entry belongs to.
 	ownerOf(entry fs.DirEntry) (frontendName string, ok bool)
 	// removeFrontend removes every on-disk map file of a frontend.
@@ -54,6 +57,10 @@ func (l *nestedLayout) fileFor(frontendName, mapType string) (string, futils.Fil
 
 func (l *nestedLayout) bucket(frontendName string) string {
 	return filepath.Join(l.baseDir, frontendName)
+}
+
+func (l *nestedLayout) pathForFile(frontendName, fileName string) string {
+	return filepath.Join(l.baseDir, frontendName, fileName)
 }
 
 func (*nestedLayout) ownerOf(entry fs.DirEntry) (string, bool) {
@@ -93,6 +100,10 @@ func (l *flatLayout) fileFor(frontendName, mapType string) (string, futils.FileP
 
 func (*flatLayout) bucket(frontendName string) string {
 	return frontendName
+}
+
+func (l *flatLayout) pathForFile(_, fileName string) string {
+	return filepath.Join(l.baseDir, fileName)
 }
 
 func (*flatLayout) ownerOf(entry fs.DirEntry) (string, bool) {
