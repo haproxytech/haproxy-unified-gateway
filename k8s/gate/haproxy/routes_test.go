@@ -11,7 +11,6 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -368,8 +367,8 @@ func TestUnchangedHTTPRouteFillsListenerRouteMaps(t *testing.T) {
 		AttachedRoutes:      tree.AttachedRoutes{key: {}},
 	}
 	route := tree.NewRoute(&gatewayv1.HTTPRoute{
-		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
-		Spec:       gatewayv1.HTTPRouteSpec{Hostnames: []gatewayv1.Hostname{"example.com"}},
+		Namespace: key.Namespace, Name: key.Name,
+		Spec: gatewayv1.HTTPRouteSpec{Hostnames: []gatewayv1.Hostname{"example.com"}},
 	}, "controller")
 	route.Valid = true
 	route.TreeStatus = tree.TreeUpdate[tree.HTTPRoute]{Status: store.StatusUnchanged}

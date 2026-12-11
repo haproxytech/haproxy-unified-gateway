@@ -341,11 +341,9 @@ func TestBuildConditionsDiscardsStaleProgrammedFalse(t *testing.T) {
 	created := metav1.NewTime(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
 	treeGw := &Gateway{
 		K8sResource: &gatewayv1.Gateway{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "gw", Namespace: "test",
-				Generation:        3,
-				CreationTimestamp: created,
-			},
+			Name: "gw", Namespace: "test",
+			Generation:        3,
+			CreationTimestamp: created,
 			Status: gatewayv1.GatewayStatus{
 				Listeners: []gatewayv1.ListenerStatus{{
 					Name: "http",

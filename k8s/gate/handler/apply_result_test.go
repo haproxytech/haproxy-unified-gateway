@@ -133,4 +133,5 @@ func TestApplyResultsAreMergedIntoOneStatusDispatch(t *testing.T) {
 	require.Len(t, updater.feedback.GatewayObservedGenerations, 2,
 		"the feedback dispatch carries the union of the drained Gateways")
 	require.Contains(t, updater.feedback.GatewayObservedGenerations, types.NamespacedName{Namespace: "a", Name: "g1"})
-	require.Contains(t, updater.feedback.GatewayObservedGenerations, types.NamespacedName{Namespace: "a", Name: "g2"})}
+	require.Contains(t, updater.feedback.GatewayObservedGenerations, types.NamespacedName{Namespace: "a", Name: "g2"})
+}
