@@ -57,8 +57,8 @@ type AppManagerImpl struct {
 	client      api.HAProxyClient
 	process     process.Process
 	ctx         context.Context
-	mapsStorage storage.MapsStorage
-	certStorage storage.CertificateStorage
+	mapsStorage storage.MapsMaintenance
+	certStorage storage.CertificateMaintenance
 	reload      reload.Recorder
 	// Runtime clients, fixed at construction: production uses the HAProxy
 	// client's runtime socket; a test injects a state machine.
@@ -98,8 +98,8 @@ type AppManagerConfig struct {
 	Initial            structured.Structured
 	HaproxyClient      api.HAProxyClient
 	Process            process.Process
-	MapsStorage        storage.MapsStorage
-	CertificateStorage storage.CertificateStorage
+	MapsStorage        storage.MapsMaintenance
+	CertificateStorage storage.CertificateMaintenance
 	// Runtime clients, fixed at construction. Nil means the HAProxy client's
 	// runtime socket; tests inject fakes.
 	ServerRuntime serverRuntimeOps

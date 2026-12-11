@@ -28,7 +28,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var _ CrtListStorage = &CertificateStorageDefault{}
+var (
+	_ CrtListStorage     = &CertificateStorageDefault{}
+	_ CrtListMaintenance = &CertificateStorageDefault{}
+)
 
 func (c *CertificateStorageDefault) CertListPath(virtualListenerName string) futils.FilePath {
 	return futils.FilePath{

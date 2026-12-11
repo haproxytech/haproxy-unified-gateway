@@ -69,7 +69,7 @@ func (*noReloadProcess) Service(string) (string, error) { return "", nil }
 // failingMapsStorageRefusesTheFrontendRemoval lets the directory of one frontend be
 // removed once, the way a filesystem error does.
 type failingMapsStorageRefusesTheFrontendRemoval struct {
-	storage.MapsStorage
+	storage.MapsMaintenance
 	frontendName string
 	failuresLeft int
 }
@@ -81,7 +81,7 @@ func (receiver *failingMapsStorageRefusesTheFrontendRemoval) DeleteMapsDirectory
 		return errors.New("cannot remove the maps directory")
 	}
 
-	return receiver.MapsStorage.DeleteMapsDirectoryForFrontend(frontendName)
+	return receiver.MapsMaintenance.DeleteMapsDirectoryForFrontend(frontendName)
 }
 
 func newMapsRemovalTestAppManager(t *testing.T) (*AppManagerImpl, *frontendRecordingClient, string) {
@@ -90,8 +90,8 @@ func newMapsRemovalTestAppManager(t *testing.T) (*AppManagerImpl, *frontendRecor
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mapsBaseDir := t.TempDir()
 	mapsStorage := &failingMapsStorageRefusesTheFrontendRemoval{
-		MapsStorage:  storage.NewMapsStorage(logger, mapsBaseDir, storage.StructureTypeMapsDefault),
-		frontendName: "hug_http_31080",
+		MapsMaintenance: storage.NewMapsStorage(logger, mapsBaseDir, storage.StructureTypeMapsDefault),
+		frontendName:    "hug_http_31080",
 	}
 
 	client := &frontendRecordingClient{declared: map[string]models.Frontend{}}
