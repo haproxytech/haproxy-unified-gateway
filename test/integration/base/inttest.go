@@ -100,9 +100,15 @@ type IntTest struct {
 	HaproxyCfgDir     string
 	RuntimeSocketPath string
 	PIDFilePath       string
+	// AuxDir is HAProxy's second configuration source for this suite.
+	AuxDir string
 	// ExtraNamespaces are created and watched in addition to Namespace, so a
 	// suite can serve several namespaces from one controller and data plane.
 	ExtraNamespaces []string
+	// EnableAuxDir creates AuxDir before HAProxy and the applier start, so both
+	// see the same configuration sources: the runtime arguments and the
+	// validation.
+	EnableAuxDir bool
 	// EnableIngress opts the controller under test into Kubernetes Ingress
 	// support. Off by default so suites that don't exercise Ingress do not get
 	// the synthetic gateway's extra frontends.
@@ -189,6 +195,14 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	// Cleanup configDir
 	err = os.RemoveAll(hugConfig.HaproxyDirs.CfgDir)
 	g.Expect(err).ToNot(gomega.HaveOccurred())
+
+	// The aux directory must exist before HAProxy and the applier start: it is
+	// captured once, both for the runtime arguments and for the validation.
+	test.AuxDir = hugConfig.HaproxyDirs.AuxDir
+	if test.EnableAuxDir {
+		err = os.MkdirAll(test.AuxDir, 0o755)
+		g.Expect(err).ToNot(gomega.HaveOccurred())
+	}
 
 	// Write the kubeconfig file
 	kubeconfigPath, err := WriteKubeconfig(cfg, hugConfig.HaproxyDirs.CfgDir)
@@ -281,7 +295,8 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	applyResultsCh := make(chan diffs.HaproxyConfResult, 64)
 	gateconfig.ApplyResultChannel = applyResultsCh
 	haproxyClient, err := hapapi.New(gateconfig.Logger, applierReload, gateconfig.HaproxyParams.CfgDir,
-		gateconfig.HaproxyParams.MainCfgFile, gateconfig.HaproxyParams.HaproxyBinary, gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile)
+		gateconfig.HaproxyParams.MainCfgFile, gateconfig.HaproxyParams.HaproxyBinary, gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile,
+		gateconfig.HaproxyParams.AuxDir)
 	if err != nil {
 		err = fmt.Errorf("failed to initialize haproxy API client: %w", err)
 		panic(err)

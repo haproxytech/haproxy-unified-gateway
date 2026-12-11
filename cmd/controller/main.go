@@ -133,7 +133,7 @@ func startHaproxyAppManager(
 
 	haproxyClient, err := api.New(gateconfig.Logger.With(logging.LogAttrCategory(logging.LogCategoryHaproxyCfgMgr)), applierReload,
 		gateconfig.HaproxyParams.CfgDir, gateconfig.HaproxyParams.MainCfgFile, gateconfig.HaproxyParams.HaproxyBinary,
-		gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile)
+		gateconfig.HaproxyParams.RuntimeSocket, gateconfig.HaproxyParams.PIDFile, gateconfig.HaproxyParams.AuxDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize haproxy API client: %w", err)
 	}

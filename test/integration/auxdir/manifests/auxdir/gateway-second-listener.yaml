@@ -1,0 +1,23 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway
+spec:
+  gatewayClassName: haproxy
+  listeners:
+    - name: http
+      port: 8080
+      protocol: HTTP
+      hostname: "*.haproxy"
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+    - name: http2
+      port: 8081
+      protocol: HTTP
+      hostname: "*.haproxy"
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
