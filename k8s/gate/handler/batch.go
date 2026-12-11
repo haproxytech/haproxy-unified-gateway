@@ -270,7 +270,6 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 				return
 			}
 			metrics.ConfigTransferDuration.Observe(time.Since(transferStart).Seconds())
-
 		}
 	}
 
