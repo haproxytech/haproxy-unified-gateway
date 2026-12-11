@@ -145,16 +145,10 @@ func (sp *gatewayStatusPatcher) StatusEqual(obj client.Object) (bool, error) {
 	// Foreign condition types are carried over, not compared: counting them
 	// would fail every check and force a rewrite each cycle.
 	owned, _ := splitOwnedConditions(gatewayOwnedConditionTypes, gw.Status.Conditions)
-	if !sp.conditions.Equal(generic.NewConditionsFromMetav1Conditions(owned)) {
-		return false, nil
-	}
-	if !listenerStatusesOwnEqual(sp.listenerStatuses, gw.Status.Listeners) {
-		return false, nil
-	}
-	if !attachedListenerSetsEqual(gw.Status.AttachedListenerSets, sp.attachedListenerSets) {
-		return false, nil
-	}
-	return gatewayAddressesEqual(sp.addresses, gw.Status.Addresses), nil
+	return sp.conditions.Equal(generic.NewConditionsFromMetav1Conditions(owned)) &&
+		listenerStatusesOwnEqual(sp.listenerStatuses, gw.Status.Listeners) &&
+		attachedListenerSetsEqual(gw.Status.AttachedListenerSets, sp.attachedListenerSets) &&
+		gatewayAddressesEqual(sp.addresses, gw.Status.Addresses), nil
 }
 
 // The condition types this controller is responsible for. The CRD seeds
@@ -640,111 +634,6 @@ func FilterTCPRouteStatusByControllerName(tcpRouteStatus gatewayv1.TCPRouteStatu
 
 // ---------------------------
 // Gateway listener feedback (Programmed conditions only, sourced from the tree)
-
-// newGatewayListenerFeedbackStatusPatcher snapshots the Programmed condition
-// from each listener in gw at call time. SetStatus applies those conditions to
-// the live k8s gateway status.
-func newGatewayListenerFeedbackStatusPatcher(gw *tree.Gateway, logger *slog.Logger) StatusPatcher {
-	if gw == nil || gw.K8sResource == nil {
-		return &gatewayListenerFeedbackStatusPatcher{listenerProgrammedConditions: map[gatewayv1.SectionName]generic.Condition{}, logger: logger}
-	}
-	condType := generic.ConditionType(gatewayv1.ListenerConditionProgrammed)
-	ownListeners := gw.OwnListeners()
-	snapshot := make(map[gatewayv1.SectionName]generic.Condition, len(ownListeners))
-	logger.LogAttrs(context.Background(), slog.LevelDebug, "[feedback] gateway",
-		logging.LogAttrObjectKey(gw.K8sResource))
-	// Own listeners only: this snapshot is keyed by bare section name and applied to
-	// the Gateway's status.listeners, and a bare name only identifies a listener
-	// within the resource that declares it. Feeding the merged list in would let a
-	// contributed entry overwrite the Programmed condition of a Gateway listener that
-	// happens to share its name -- which the API explicitly permits. The feedback for
-	// contributed entries is a separate path, keyed on the full listener key.
-	for _, listener := range ownListeners {
-		if cond, ok := listener.Conditions.GetCondition(condType); ok {
-			snapshot[listener.Name()] = cond
-			logger.LogAttrs(context.Background(), slog.LevelDebug, "[feedback] listener",
-				slog.String("listener ", string(listener.Name())),
-				slog.Any("cond", cond))
-		}
-	}
-	return &gatewayListenerFeedbackStatusPatcher{listenerProgrammedConditions: snapshot, logger: logger}
-}
-
-var _ StatusPatcher = &gatewayListenerFeedbackStatusPatcher{}
-
-type gatewayListenerFeedbackStatusPatcher struct {
-	// listenerProgrammedConditions maps listener name → snapshotted Programmed condition.
-	listenerProgrammedConditions map[gatewayv1.SectionName]generic.Condition
-	logger                       *slog.Logger
-}
-
-// StatusEqual returns true (skip update) when all live listener Programmed
-// conditions already match the snapshot or are newer (stale result guard).
-func (sp *gatewayListenerFeedbackStatusPatcher) StatusEqual(obj client.Object) (bool, error) {
-	gw, ok := obj.(*gatewayv1.Gateway)
-	if !ok {
-		return false, fmt.Errorf("wrong type %T", obj)
-	}
-	for _, listener := range gw.Status.Listeners {
-		want, ok := sp.listenerProgrammedConditions[listener.Name]
-		if !ok {
-			continue
-		}
-		found := false
-		for _, cond := range listener.Conditions {
-			if cond.Type != string(gatewayv1.ListenerConditionProgrammed) {
-				continue
-			}
-			found = true
-			// Live has a higher generation: our snapshot is stale — skip all.
-			if want.ObservedGeneration < cond.ObservedGeneration {
-				return true, nil
-			}
-			if cond.Status != want.Status || cond.Reason != want.Reason || cond.Message != want.Message {
-				return false, nil
-			}
-		}
-		if !found {
-			return false, nil // condition absent in k8s, needs to be written
-		}
-	}
-	return true, nil
-}
-
-// SetStatus patches only the Programmed condition on each listener whose name
-// is present in the snapshot. The rest of the gateway status is left untouched.
-func (sp *gatewayListenerFeedbackStatusPatcher) SetStatus(obj client.Object) error {
-	gw, ok := obj.(*gatewayv1.Gateway)
-	if !ok {
-		return fmt.Errorf("wrong type %T", obj)
-	}
-	for i, listener := range gw.Status.Listeners {
-		want, ok := sp.listenerProgrammedConditions[listener.Name]
-		if !ok {
-			continue
-		}
-		newCond := metav1.Condition{
-			Type:               string(gatewayv1.ListenerConditionProgrammed),
-			Status:             want.Status,
-			Reason:             want.Reason,
-			Message:            want.Message,
-			ObservedGeneration: want.ObservedGeneration,
-			LastTransitionTime: metav1.Now(),
-		}
-		replaced := false
-		for j, c := range gw.Status.Listeners[i].Conditions {
-			if c.Type == string(gatewayv1.ListenerConditionProgrammed) {
-				gw.Status.Listeners[i].Conditions[j] = newCond
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			gw.Status.Listeners[i].Conditions = append(gw.Status.Listeners[i].Conditions, newCond)
-		}
-	}
-	return nil
-}
 
 // ---------------------------
 // Ingress (LoadBalancer status)
