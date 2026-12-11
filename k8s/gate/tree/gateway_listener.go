@@ -740,12 +740,18 @@ type listenerPreviousStatus struct {
 // current generation, and written after that resource was created. Anything older is
 // discarded -- the resource moved, so the condition may no longer hold -- and the caller
 // re-derives Pending.
+//
+// Only True is preserved. This method is called because the listener is valid now, so a
+// False condition it previously carried describes the listener while it was invalid --
+// typically a missing certificateRefs Secret -- and must not outlive that state. Falling
+// back to Pending is also what makes the frontend builders reprogram the frontend
+// (Unknown counts as a change), which carries this owner into the apply result and lets
+// the feedback stamp Programmed=True.
 func (p listenerPreviousStatus) freshProgrammed() (generic.Condition, bool) {
 	if !p.hasProgrammed {
 		return generic.Condition{}, false
 	}
-	if p.programmed.Status == metav1.ConditionUnknown {
-		// Unknown is not programmed: the caller re-derives Pending for it.
+	if p.programmed.Status != metav1.ConditionTrue {
 		return generic.Condition{}, false
 	}
 	if p.programmed.ObservedGeneration != p.generation {

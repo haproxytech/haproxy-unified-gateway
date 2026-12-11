@@ -794,12 +794,11 @@ func TestBuildConditionsReadsTheDeclaringResourceStatus(t *testing.T) {
 			"the Gateway's http listener is a different object; its condition must not describe this entry")
 	})
 
-	t.Run("an entry keeps the condition its own ListenerSet published", func(t *testing.T) {
+	t.Run("an entry reads its own ListenerSet condition and resets a non-True one", func(t *testing.T) {
 		gw := gatewayPublishedProgrammed()
-		// False, with a message the Gateway's homonym does not carry: the Gateway
-		// publishes True for its own http listener, so asserting this value and this
-		// wording is what proves whose condition was read, rather than that some
-		// condition was.
+		// False, while the Gateway's homonym publishes True. If the Gateway's
+		// condition were read, the listener would stay True; reading the entry's
+		// own condition discards its stale False and re-derives Pending.
 		cond := published(string(gatewayv1.ListenerEntryConditionProgrammed), metav1.ConditionFalse, listenerSetGeneration)
 		cond.Message = "programmed by the ListenerSet"
 		l := entry()
@@ -808,9 +807,9 @@ func TestBuildConditionsReadsTheDeclaringResourceStatus(t *testing.T) {
 
 		preserved, ok := l.programmedCondition()
 		require.True(t, ok)
-		assert.Equal(t, metav1.ConditionFalse, preserved.Status)
-		assert.Equal(t, "programmed by the ListenerSet", preserved.Message,
-			"the homonym Gateway listener publishes True with another message")
+		assert.Equal(t, metav1.ConditionUnknown, preserved.Status,
+			"a False condition describes the invalid listener; it must not be carried into the valid one")
+		assert.Equal(t, string(gatewayv1.ListenerEntryReasonPending), preserved.Reason)
 	})
 
 	t.Run("a condition from another generation is discarded", func(t *testing.T) {
@@ -842,5 +841,61 @@ func TestBuildConditionsReadsTheDeclaringResourceStatus(t *testing.T) {
 		assert.Equal(t, listenerSetGeneration, store.previousStatusOf(entry()).generation,
 			"an entry observes its ListenerSet, not the Gateway it attaches to")
 		assert.Equal(t, created, store.previousStatusOf(entry()).creationTimestamp)
+	})
+}
+
+// A listener that was invalid when its certificateRefs Secret was missing carries
+// Programmed=False/Invalid at the current generation. Once the listener is valid,
+// that condition must not be preserved (issue #42): the caller re-derives Pending,
+// which also forces the frontend to reprogram and carry the owner into the apply
+// result.
+func TestFreshProgrammedPreservesOnlyTrue(t *testing.T) {
+	created := metav1.NewTime(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
+	const generation = int64(3)
+
+	previous := func(status metav1.ConditionStatus, observedGeneration int64, transition metav1.Time) listenerPreviousStatus {
+		return listenerPreviousStatus{
+			creationTimestamp: created,
+			programmed: metav1.Condition{
+				Type:               string(gatewayv1.ListenerConditionProgrammed),
+				Status:             status,
+				Reason:             string(gatewayv1.ListenerReasonInvalid),
+				ObservedGeneration: observedGeneration,
+				LastTransitionTime: transition,
+			},
+			generation:    generation,
+			hasProgrammed: true,
+		}
+	}
+
+	t.Run("a fresh True is preserved", func(t *testing.T) {
+		condition, ok := previous(metav1.ConditionTrue, generation, metav1.NewTime(created.Add(time.Hour))).freshProgrammed()
+
+		require.True(t, ok)
+		assert.Equal(t, metav1.ConditionTrue, condition.Status)
+	})
+
+	t.Run("a fresh False is discarded", func(t *testing.T) {
+		_, ok := previous(metav1.ConditionFalse, generation, metav1.NewTime(created.Add(time.Hour))).freshProgrammed()
+
+		assert.False(t, ok, "False describes the listener while it was invalid")
+	})
+
+	t.Run("Unknown is discarded", func(t *testing.T) {
+		_, ok := previous(metav1.ConditionUnknown, generation, metav1.NewTime(created.Add(time.Hour))).freshProgrammed()
+
+		assert.False(t, ok)
+	})
+
+	t.Run("another generation is discarded", func(t *testing.T) {
+		_, ok := previous(metav1.ConditionTrue, generation-1, metav1.NewTime(created.Add(time.Hour))).freshProgrammed()
+
+		assert.False(t, ok, "the resource moved, so the condition may no longer hold")
+	})
+
+	t.Run("a condition older than the resource is discarded", func(t *testing.T) {
+		_, ok := previous(metav1.ConditionTrue, generation, metav1.NewTime(created.Add(-time.Hour))).freshProgrammed()
+
+		assert.False(t, ok)
 	})
 }
