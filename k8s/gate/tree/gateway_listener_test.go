@@ -15,12 +15,14 @@ package tree
 
 import (
 	"testing"
+	"time"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/caps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	objtypes "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/object-types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -328,4 +330,43 @@ func TestCheckPort_SkipsWhenEarlierCheckFailed(t *testing.T) {
 	l.checkPort(caps.Static(1024, false))
 
 	assert.Empty(t, l.CheckPort.Conditions, "checkPort should be a no-op when an earlier check already rejected the listener")
+}
+
+// A listener that was invalid when its certificateRefs Secret was missing carries
+// Programmed=False at the Gateway's current generation. Once the listener is valid,
+// that condition must not be preserved (issue #42): BuildConditions re-derives
+// Pending, which also forces the frontend to reprogram and carry the Gateway into
+// the apply result, whose feedback then stamps Programmed=True.
+func TestBuildConditionsDiscardsStaleProgrammedFalse(t *testing.T) {
+	created := metav1.NewTime(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
+	treeGw := &Gateway{
+		K8sResource: &gatewayv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "gw", Namespace: "test",
+				Generation:        3,
+				CreationTimestamp: created,
+			},
+			Status: gatewayv1.GatewayStatus{
+				Listeners: []gatewayv1.ListenerStatus{{
+					Name: "http",
+					Conditions: []metav1.Condition{{
+						Type:               string(gatewayv1.ListenerConditionProgrammed),
+						Status:             metav1.ConditionFalse,
+						Reason:             string(gatewayv1.ListenerReasonInvalid),
+						ObservedGeneration: 3,
+						LastTransitionTime: metav1.NewTime(created.Add(time.Hour)),
+					}},
+				}},
+			},
+		},
+	}
+	l := &Listener{K8sResource: gatewayv1.Listener{Name: "http", Protocol: gatewayv1.HTTPProtocolType}}
+
+	l.BuildConditions(treeGw)
+
+	programmed, ok := l.Conditions.GetCondition(generic.ConditionType(gatewayv1.ListenerConditionProgrammed))
+	require.True(t, ok)
+	assert.Equal(t, metav1.ConditionUnknown, programmed.Status,
+		"a False condition describes the invalid listener; it must not be carried into the valid one")
+	assert.Equal(t, string(gatewayv1.ListenerReasonPending), programmed.Reason)
 }

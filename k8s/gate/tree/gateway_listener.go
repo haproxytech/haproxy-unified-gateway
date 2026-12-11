@@ -486,9 +486,15 @@ func (l *Listener) BuildConditions(treeGw *Gateway) {
 				if cond.Type != string(gatewayv1.ListenerConditionProgrammed) {
 					continue
 				}
-				if cond.Status == metav1.ConditionUnknown {
-					// If the condition is in Unknown status, we consider that the listener is not programmed
-					// and we set the condition to Pending to trigger a status update when the controller will process this listener.
+				if cond.Status != metav1.ConditionTrue {
+					// Only True is preserved. This loop runs because the listener is
+					// valid now, so a False condition it previously carried -- typically
+					// a missing certificateRefs Secret at the current generation --
+					// describes the listener while it was invalid and must not outlive
+					// that state. Falling back to Pending is also what makes the
+					// frontend builders reprogram the frontend, which carries this
+					// listener into the apply result and lets the feedback stamp
+					// Programmed=True.
 					continue
 				}
 
