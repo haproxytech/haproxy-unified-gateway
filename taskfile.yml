@@ -70,8 +70,27 @@ tasks:
       - task: lint
       - task: test
 
+  # Run everything: `task test`.
+  #
+  # Select packages or one suite:
+  #   task test PKG=./test/integration/hostnames-matchtype
+  #
+  # Select one case inside a suite (Go -run, applies to the selected packages):
+  #   task test PKG=./test/integration/hostnames-matchtype \
+  #     TEST_RUN='TestHostnamesMatchtypeSuite/Test_24_Empty_Route_Wildcard_Match_Prefix'
+  # A family/type, e.g. every Regex case:
+  #   TEST_RUN='TestHostnamesMatchtypeSuite/.*_Regex$'
+  # With PKG=./..., the pattern is applied to every package; other tests skip.
+  #
+  # hostnames-matchtype is one package with one HAProxy shared by all its cases,
+  # so it exercises consecutive reconciliations. TEST_RUN selects a single case
+  # (a fresh HAProxy per `go test` invocation) without any extra package.
+  #
+  # Other knobs:
+  #   PARALLEL=4       run at most 4 packages at once (the CI job uses this)
+  #   SEQUENTIAL=true  run packages one at a time, for isolation/debugging
   test:
-    desc: "run Go tests"
+    desc: "run Go tests (PKG, TEST_RUN, SEQUENTIAL, PARALLEL)"
     deps:
       - task: check-go-tool
         vars:
@@ -82,6 +101,7 @@ tasks:
       FORMAT: '{{default "testdox" .FORMAT}}'
       SEQUENTIAL: '{{default "false" .SEQUENTIAL}}'
       PARALLEL: '{{default "" .PARALLEL}}'
+      TEST_RUN: '{{default "" .TEST_RUN}}'
       POD_IP: "1.2.3.4"
       POD_NAME: "hug-7469984948-qgnfw"
       POD_NAMESPACE: "hug"
@@ -102,6 +122,7 @@ tasks:
           -- -count=1 \
             {{if eq .SEQUENTIAL "true"}}-p 1{{end}}\
             {{if .PARALLEL}}-p {{.PARALLEL}}{{end}}\
+            {{if .TEST_RUN}}-run '{{.TEST_RUN}}'{{end}}\
             -tags="{{.TEST_TAGS}}" \
             -failfast \
             -v \
