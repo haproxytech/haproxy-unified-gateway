@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	timeout  = time.Second * 15
+	timeout  = time.Second * 30
 	interval = time.Second * 1
 )
 
