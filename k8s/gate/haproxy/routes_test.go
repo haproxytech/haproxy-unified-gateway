@@ -8,7 +8,11 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -347,4 +351,34 @@ func TestMapFileNeedsDeliveryHonoursStoreMapsOnDisk(t *testing.T) {
 
 	require.True(t, mapFileNeedsDelivery(state, true, slog.New(slog.DiscardHandler)), "the file is absent and the configuration references it")
 	require.False(t, mapFileNeedsDelivery(state, false, slog.New(slog.DiscardHandler)), "no file is written in runtime-only mode")
+}
+
+// A route can be processed in a cycle where its listener is not programmed yet:
+// the listener has no VirtualListenerName and the map fill skips it. When the
+// listener is programmed later the route itself is unchanged, so the maps must
+// still be filled -- otherwise the entries never appear.
+func TestUnchangedHTTPRouteFillsListenerRouteMaps(t *testing.T) {
+	mgr := newTestHaproxyConfMgr(t)
+	mgr.controllerStore.GateTree = tree.NewGateTree()
+	mgr.params.mapsStorage = storage.NewMapsStorage(mgr.logger, t.TempDir(), storage.StructureTypeMapsDefault)
+	key := k8stypes.NamespacedName{Namespace: "tenant", Name: "route"}
+	listener := &tree.Listener{
+		K8sResource:         gatewayv1.Listener{Name: "http_8080", Protocol: gatewayv1.HTTPProtocolType},
+		VirtualListenerName: "http_8080",
+		AttachedRoutes:      tree.AttachedRoutes{key: {}},
+	}
+	route := tree.NewRoute(&gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+		Spec:       gatewayv1.HTTPRouteSpec{Hostnames: []gatewayv1.Hostname{"example.com"}},
+	}, "controller")
+	route.Valid = true
+	route.TreeStatus = tree.TreeUpdate[tree.HTTPRoute]{Status: store.StatusUnchanged}
+	route.Listeners.Set(gatewayv1.ParentReference{Name: "gw"}, []*tree.Listener{listener})
+
+	(&RouteMgrImpl{topManager: mgr}).applyHTTPRouteListenerMaps(
+		key, route, listener, map[maps.EntryKey]map[string]*maps.WeightedValue{})
+
+	exact := mgr.params.mapsStorage.GetListenerRouteExactMatchMapFile(mgr.getFrontendName("http_8080"))
+	require.NotEmpty(t, exact.Entries,
+		"an unchanged route must fill its listener-route map once its listener is programmed")
 }
