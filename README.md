@@ -34,6 +34,9 @@ task k0s-create
 
 Examples about deployment can be seen in [example](./example/README.md) folder.
 
+Configuration that HUG does not manage itself can be placed in the HAProxy
+[auxiliary configuration directory](./documentation/aux-directory.md).
+
 ## HAProxy Helm Charts
 
 Helm Chart are available in [haproxytech/helm-charts](https://github.com/haproxytech/helm-charts) repository

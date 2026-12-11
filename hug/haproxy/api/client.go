@@ -18,6 +18,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"log/slog"
+	"os"
 
 	clientnative "github.com/haproxytech/client-native/v6"
 	parser "github.com/haproxytech/client-native/v6/config-parser"
@@ -101,7 +102,25 @@ type clientNative struct {
 	defaultDefaults                     models.Defaults
 }
 
-func New(logger *slog.Logger, recorder reload.Recorder, transactionDir, configFile, programPath, runtimeSocket, pidFile string) (client HAProxyClient, err error) { //nolint:ireturn
+// configurationOptions returns the client-native options for the applier's
+// configuration client. The aux directory is a second configuration source at
+// runtime, so the validation must load it too, after the main file. Only an
+// existing directory is passed: haproxy -c rejects a missing path.
+func configurationOptions(transactionDir, configFile, programPath, auxDir string) []cfgoptions.ConfigurationOption {
+	opts := []cfgoptions.ConfigurationOption{
+		cfgoptions.ConfigurationFile(configFile),
+		cfgoptions.HAProxyBin(programPath),
+		cfgoptions.UseModelsValidation,
+		cfgoptions.UseMd5Hash,
+		cfgoptions.TransactionsDir(transactionDir),
+	}
+	if _, err := os.Stat(auxDir); err == nil {
+		opts = append(opts, cfgoptions.ValidateConfigFiles(nil, []string{auxDir}))
+	}
+	return opts
+}
+
+func New(logger *slog.Logger, recorder reload.Recorder, transactionDir, configFile, programPath, runtimeSocket, pidFile, auxDir string) (client HAProxyClient, err error) { //nolint:ireturn
 	var runtimeClient runtime.Runtime
 	if runtimeSocket != "" {
 		runtimeClient, err = runtime.New(context.Background(), runtimeoptions.Socket(runtimeSocket), runtimeoptions.DoNotCheckRuntimeOnInit)
@@ -114,11 +133,7 @@ func New(logger *slog.Logger, recorder reload.Recorder, transactionDir, configFi
 
 	confClient, err := configuration.New(
 		context.Background(),
-		cfgoptions.ConfigurationFile(configFile),
-		cfgoptions.HAProxyBin(programPath),
-		cfgoptions.UseModelsValidation,
-		cfgoptions.UseMd5Hash,
-		cfgoptions.TransactionsDir(transactionDir),
+		configurationOptions(transactionDir, configFile, programPath, auxDir)...,
 	)
 	if err != nil {
 		return nil, err
