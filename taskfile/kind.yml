@@ -80,24 +80,70 @@ tasks:
   kind-cloud-provider-start:
     desc: "start cloud-provider-kind in background (assigns IPs to LoadBalancer services)"
     deps:
-      - task: check-go-tool
+      - task: check-go-tools
         vars:
-          TOOL: CLOUD_PROVIDER_KIND
+          TOOLS: [KIND, CLOUD_PROVIDER_KIND]
     vars:
       pidfile: "/tmp/cloud-provider-kind-{{.CLUSTER_NAME}}.pid"
       logfile: "/tmp/cloud-provider-kind-{{.CLUSTER_NAME}}.log"
+      kubeconfig: "/tmp/kind-{{.CLUSTER_NAME}}.kubeconfig"
     cmds:
-      - nohup $(check-go-tool {{.CLOUD_PROVIDER_KIND}}) --gateway-channel=disabled > {{.logfile}} 2>&1 & echo $! > {{.pidfile}}
-      - echo "cloud-provider-kind started (pid=$(cat {{.pidfile}}), log={{.logfile}})"
+      # The provider reads the ambient kubeconfig, so starting it without pinning one can
+      # serve ANOTHER cluster while looking perfectly healthy: it runs, its log is normal,
+      # and the Services of the cluster named here stay LoadBalancer ingress pending for
+      # ever. CLUSTER_NAME already names this cluster for the pidfile and the log; the
+      # process has to be given the same answer.
+      - |
+        KUBECONFIG={{.kubeconfig}} $(check-go-tool {{.KIND}}) export kubeconfig --name {{.CLUSTER_NAME}}
+      # Start is stop-then-start. A provider left by an earlier shell, or the
+      # proxy containers it created before a host restart, keep the host ports
+      # and advertise addresses the new worker cannot serve; clearing them
+      # first is what makes this task idempotent and lets one invocation
+      # recover a cluster whose provider died with the machine.
+      - task: kind-cloud-provider-stop
+      # Appended, not truncated: the previous attempt's log is the evidence of why this one
+      # may not work, and overwriting it is what made this fail silently before.
+      - |
+        KUBECONFIG={{.kubeconfig}} nohup $(check-go-tool {{.CLOUD_PROVIDER_KIND}}) --gateway-channel=disabled >> {{.logfile}} 2>&1 &
+      # Started is not running, so it is waited for. The pid is asked for by name: $! is the
+      # subshell the shell forked for this background job, and with a command substitution in
+      # that job's command line the subshell goes away while the provider runs -- which made an
+      # earlier version of this check report a healthy provider as dead.
+      - |
+        sleep 3
+        provider_pid=$(pgrep -x cloud-provider- | head -1 || true)
+        if [ -z "$provider_pid" ]; then
+          echo "cloud-provider-kind is not running; last lines of {{.logfile}}:"
+          tail -n 20 {{.logfile}}
+          rm -f {{.pidfile}}
+          exit 1
+        fi
+        echo $provider_pid > {{.pidfile}}
+        echo "cloud-provider-kind running for cluster {{.CLUSTER_NAME}} (pid=$provider_pid, kubeconfig={{.kubeconfig}}, log={{.logfile}})"
+        echo "  check it is addressing Services: docker ps --filter name=kindccm; kubectl get svc -A | rg -i loadbalancer"
 
   kind-cloud-provider-stop:
-    desc: "stop cloud-provider-kind background process"
+    desc: "stop cloud-provider-kind background process, and its orphaned proxy containers"
     vars:
       pidfile: "/tmp/cloud-provider-kind-{{.CLUSTER_NAME}}.pid"
     cmds:
       - |
-        pkill -f cloud-provider-kind 2>/dev/null || true
+        # Match the process name, not the full command line: a -f pattern also
+        # matches the shell running this task and kills it before it can start
+        # the replacement.
+        pkill -x cloud-provider- 2>/dev/null || true
         rm -f {{.pidfile}}
+      # The proxies are containers with a restart policy: they outlive the process that
+      # created them, and they hold the host ports a new provider needs. An orphan left
+      # behind is why a restarted provider cannot publish an address at all. Only this
+      # cluster's proxies are removed: another kind cluster's provider may share the
+      # host, and its addresses are not ours to drop.
+      - |
+        orphans=$(docker ps -aq --filter "label=io.x-k8s.cloud-provider-kind.cluster={{.CLUSTER_NAME}}" 2>/dev/null || true)
+        if [ -n "$orphans" ]; then
+          docker rm -f $orphans >/dev/null
+          echo "removed $(echo $orphans | wc -w) orphaned cloud-provider-kind proxy container(s) for {{.CLUSTER_NAME}}"
+        fi
         echo "cloud-provider-kind stopped"
 
   kind-delete:
@@ -206,6 +252,17 @@ tasks:
       - task: kind-build-controller-image-dev
       - task: delimiter
       - cmd: $(check-go-tool {{.KIND}}) load docker-image haproxytech/haproxy-unified-gateway:latest --name={{.CLUSTER_NAME}}
+      - task: delimiter
+      # The CRD refresh job is a one-shot Kubernetes Job: applying it again does
+      # nothing once it completed. Delete it first so the freshly loaded image
+      # installs the CRDs it embeds; without this, a controller built from a
+      # newer tree starts against the old CRD set and panic-loops on the kinds
+      # it cannot watch (e.g. Frontend/FrontendPolicy).
+      - echo "refreshing CRDs ..."
+      - /{{.kubectl}} delete job haproxy-unified-gateway-crd -n haproxy-unified-gateway --ignore-not-found --wait=true
+      - /{{.kubectl}} apply -f {{.CONFIG_DIR}}/crd-update/rbac.yaml
+      - /{{.kubectl}} apply -f {{.CONFIG_DIR}}/crd-update/job-crd.yaml
+      - /{{.kubectl}} wait --for=condition=complete --timeout=120s job/haproxy-unified-gateway-crd -n haproxy-unified-gateway
       - task: delimiter
       - echo "deploying Controller ..."
       - /{{.kubectl}} apply -f {{.CONFIG_DIR}}/hug/rbac.yaml
