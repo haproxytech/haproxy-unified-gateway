@@ -468,8 +468,9 @@ func TestSyncMapsToRuntimeFailsWhenShowMapsFails(t *testing.T) {
 	require.Zero(t, runtime.execs, "no entry is pushed without the map IDs")
 }
 
-// A map the running process has not loaded yet is left to the reload; an
-// unknown map must not fail the pass.
+// A map the running process has not loaded yet cannot receive the entries: the
+// file on disk is the source of truth, so the pass must ask for the reload that
+// loads it rather than leave the process stale.
 type recordingMapRuntime struct {
 	shown models.Maps
 	execs []string
@@ -482,7 +483,7 @@ func (r *recordingMapRuntime) ExecuteRaw(command string) (string, error) {
 	return "", nil
 }
 
-func TestSyncMapsToRuntimeSkipsAMapTheProcessDoesNotLoad(t *testing.T) {
+func TestSyncMapsToRuntimeReloadsForAMapTheProcessDoesNotLoad(t *testing.T) {
 	changes, _ := mapPushSet()
 	runtime := &recordingMapRuntime{shown: models.Maps{{ID: "9", File: "/other/map.map"}}}
 	manager := newMapPushTestManager(t, testManagerConfig{
@@ -490,6 +491,8 @@ func TestSyncMapsToRuntimeSkipsAMapTheProcessDoesNotLoad(t *testing.T) {
 	})
 	require.NoError(t, manager.syncMapsToRuntime(changes.Maps))
 	require.Empty(t, runtime.execs)
+	require.True(t, manager.reload.NeedReload(),
+		"a changed map the process does not load is handed to a reload")
 }
 
 func TestSyncMapsToRuntimeHonoursTheRuntimeFlag(t *testing.T) {
@@ -563,4 +566,61 @@ func TestAFailedMapPushAndFailedReloadFailsTheAttempt(t *testing.T) {
 
 	require.Error(t, manager.applyCfgUpdates(changes),
 		"when the reload fails too, the attempt has nothing left to repair the process")
+}
+
+// countingMapRuntime records whether the runtime map API was consulted at all.
+type countingMapRuntime struct {
+	shows int
+	execs int
+}
+
+func (r *countingMapRuntime) ShowMaps() (models.Maps, error) {
+	r.shows++
+	return models.Maps{}, nil
+}
+
+func (r *countingMapRuntime) ExecuteRaw(string) (string, error) {
+	r.execs++
+	return "", nil
+}
+
+// frontendReloadClient fakes the API client for the create path: committing a
+// frontend records the reload reason the real client records.
+type frontendReloadClient struct {
+	api.HAProxyClient
+	rec reload.Recorder
+}
+
+func (*frontendReloadClient) APIStartTransaction() error       { return nil }
+func (*frontendReloadClient) APIFinalCommitTransaction() error { return nil }
+func (*frontendReloadClient) APIDisposeTransaction()           {}
+
+func (c *frontendReloadClient) FrontendCreate(frontend models.Frontend) error {
+	c.rec.SetReload("Frontend upserted %s", frontend.Name)
+	return nil
+}
+
+func (*frontendReloadClient) DefaultsSectionGet(string) (*models.Defaults, error) {
+	return &models.Defaults{}, nil
+}
+
+// A committed configuration that already needs a reload must not wait on the
+// runtime socket first: the reload is what loads the file and the map files
+// written before the commit, and a stale socket reply can otherwise delay it
+// past the convergence window of the data plane.
+func TestAPendingReloadSkipsTheRuntimePushes(t *testing.T) {
+	recorder := reload.NewRecorder(slog.New(slog.DiscardHandler))
+	process := &reloadRecordingProcess{}
+	runtime := &countingMapRuntime{}
+	manager := newMapPushTestManager(t, testManagerConfig{
+		client: &frontendReloadClient{rec: recorder}, process: process, reload: recorder,
+		params: params.Params{RuntimeUpdateHaproxy: true}, mapRuntime: runtime,
+	})
+	changes, _ := mapPushSet()
+	changes.Created.Frontends["fe"] = &models.Frontend{Name: "fe", Mode: "http"}
+
+	require.NoError(t, manager.applyCfgUpdates(changes))
+	require.Equal(t, 1, process.reloads,
+		"the reload applies the file and the map files it references")
+	require.Zero(t, runtime.shows, "a pending reload must not wait on the runtime socket")
 }

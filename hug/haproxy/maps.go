@@ -181,11 +181,15 @@ func (h *AppManagerImpl) syncMapsToRuntime(mapDiffs map[diffs.MapKey]diffs.MapFi
 		}
 		mapID := mapIDs[h.mapsStorage.MapFilePath(key.Frontend, key.File)]
 		if mapID == "" {
-			// The process has not loaded this file. The same attempt has a reload
-			// pending: the config change that introduced the map also upserts its
-			// frontend, and the reload loads the file applyMapsOnDisk wrote.
+			// The process has not loaded this file, so there is no map to push the
+			// entries to. The file on disk is the source of truth and a reload is
+			// the only way to load it: asking for one is what keeps a map-only
+			// change from leaving the running process permanently stale. The client
+			// also reports an empty map list when its socket deadline expires, so a
+			// missing entry must never be read as "nothing to do".
+			h.reload.SetReload("map %s is not loaded in the running process", key.File)
 			h.logger.LogAttrs(context.Background(), slog.LevelInfo,
-				"map [runtime] not loaded in the running process, the reload applies its file",
+				"map [runtime] not loaded in the running process, reloading",
 				slog.String("map", key.File))
 			continue
 		}
