@@ -45,7 +45,7 @@ tests-GW-API-1_4_0:
     - export PATH=$PATH:/root/go/bin
     - mkdir -p $METRICS_OUTPUT_DIR
   script:
-    - GWAPI_VERSION=1.4.0 task test
+    - GWAPI_VERSION=1.4.0 task test PARALLEL=8
   artifacts:
     when: always
     paths:
@@ -72,7 +72,7 @@ tests-GW-API-1_5_0:
     - export PATH=$PATH:/root/go/bin
     - mkdir -p $METRICS_OUTPUT_DIR
   script:
-    - GWAPI_VERSION=1.5.0 task test
+    - GWAPI_VERSION=1.5.0 task test PARALLEL=8
   artifacts:
     when: always
     paths:
