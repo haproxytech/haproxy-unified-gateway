@@ -195,7 +195,10 @@ func percentEncode(s string) string {
 //     the "/" that starts every request path tells them apart.
 //
 // A leading "^" is accepted: the key is anchored already.
-func ValidateRegexPath(value string) error {
+//
+// checkRegex is the embedder's engine check (see RegexValidator); nil keeps the
+// Go-only checks.
+func ValidateRegexPath(value string, checkRegex RegexValidator) error {
 	parsed, err := syntax.Parse(strings.TrimPrefix(value, "^"), syntax.Perl)
 	if err != nil {
 		return err
@@ -206,7 +209,10 @@ func ValidateRegexPath(value string) error {
 	if err := validateRegexCost(strings.TrimPrefix(value, "^")); err != nil {
 		return err
 	}
-	return compilesInHAProxy(strings.TrimPrefix(value, "^"))
+	if checkRegex == nil {
+		return nil
+	}
+	return checkRegex(strings.TrimPrefix(value, "^"))
 }
 
 // startsWithSlash reports whether every string re matches starts with "/".

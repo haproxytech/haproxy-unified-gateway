@@ -16,13 +16,14 @@ package opt
 import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 )
 
+// HaproxyDirs sets the HAProxy directories, including the binary path used by
+// the applier. It does not wire a regex compile check: an embedder that has a
+// binary to ask supplies one with RegexValidator.
 func HaproxyDirs(dirs haproxy.HaproxyDirs) func(o *config.Configuration) error {
 	return func(o *config.Configuration) error {
 		o.HaproxyParams.HaproxyDirs = dirs
-		maps.HAProxyBinary = dirs.HaproxyBinary
 		return nil
 	}
 }

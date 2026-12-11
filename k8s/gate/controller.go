@@ -127,6 +127,7 @@ func Add(
 		K8sReader:                  mgr.GetAPIReader(),
 		StoreCertificateOnDisk:     cfg.HaproxyParams.StoreCertificateOnDisk,
 		StoreMapsOnDisk:            cfg.HaproxyParams.StoreMapsOnDisk,
+		RegexValidator:             cfg.RegexValidator,
 		RuntimeUpdateHaproxy:       cfg.HaproxyParams.RuntimeUpdateHaproxy,
 		CertificateStorage:         certificateStorage,
 		MapsStorage:                mapsStorage,

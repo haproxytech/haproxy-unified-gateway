@@ -160,7 +160,7 @@ func (r *HTTPRouteRule) checkFilters() {
 // under the map-value size caps (HAProxy truncates values above ~16KB, which
 // would silently drop candidates). An invalid rule is not programmed and gets
 // a status condition explaining why.
-func (r *HTTPRouteRule) checkMatches() {
+func (r *HTTPRouteRule) checkMatches(checkRegex maps.RegexValidator) {
 	perRuleSize := 0
 	for _, match := range r.K8sResource.Matches {
 		// The path becomes a map key, and map keys cannot hold separators.
@@ -176,7 +176,7 @@ func (r *HTTPRouteRule) checkMatches() {
 		}
 		if match.Path != nil && match.Path.Value != nil && match.Path.Type != nil &&
 			*match.Path.Type == gatewayv1.PathMatchRegularExpression {
-			if err := maps.ValidateRegexPath(*match.Path.Value); err != nil {
+			if err := maps.ValidateRegexPath(*match.Path.Value, checkRegex); err != nil {
 				r.CheckMatches = CheckResult{
 					Valid: false,
 					Conditions: rc.ConditionKOAcceptedUnsupportedValue(fmt.Sprintf(

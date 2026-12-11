@@ -15,6 +15,7 @@
 package tree
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -203,7 +204,7 @@ func TestCheckMatches(t *testing.T) {
 				K8sResource: gatewayv1.HTTPRouteRule{Matches: tt.matches},
 				Valid:       true,
 			}
-			rule.checkMatches()
+			rule.checkMatches(nil)
 			if rule.CheckMatches.Valid != tt.wantValid {
 				t.Fatalf("CheckMatches.Valid = %v, want %v (conds %+v)", rule.CheckMatches.Valid, tt.wantValid, rule.CheckMatches.Conditions)
 			}
@@ -235,13 +236,35 @@ func TestCheckMatchesSizeGuard(t *testing.T) {
 		},
 		Valid: true,
 	}
-	rule.checkMatches()
+	rule.checkMatches(nil)
 	if rule.CheckMatches.Valid {
 		t.Fatal("oversized match conditions must be rejected")
 	}
 	msg := rule.CheckMatches.Conditions.GetMessage("Accepted")
 	if !strings.Contains(msg, "above the") {
 		t.Errorf("unexpected message: %q", msg)
+	}
+}
+
+// A path regex the embedder's validator refuses must invalidate the rule, so
+// it never reaches a map.
+func TestCheckMatchesUsesInjectedRegexValidator(t *testing.T) {
+	rule := &HTTPRouteRule{
+		K8sResource: gatewayv1.HTTPRouteRule{
+			Matches: []gatewayv1.HTTPRouteMatch{
+				{Path: &gatewayv1.HTTPPathMatch{Type: mptr(gatewayv1.PathMatchRegularExpression), Value: new("/v[0-9]+")}},
+			},
+		},
+		Valid: true,
+	}
+	rule.checkMatches(func(string) error { return errors.New("engine refused it") })
+
+	if rule.CheckMatches.Valid {
+		t.Fatal("a validator error must invalidate the rule")
+	}
+	msg := rule.CheckMatches.Conditions.GetMessage("Accepted")
+	if !strings.Contains(msg, "engine refused it") {
+		t.Errorf("condition message %q does not carry the validator error", msg)
 	}
 }
 
