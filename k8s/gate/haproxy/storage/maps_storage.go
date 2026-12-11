@@ -22,7 +22,10 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 )
 
-var _ MapsStorage = &mapsStorage{}
+var (
+	_ MapsStorage     = &mapsStorage{}
+	_ MapsMaintenance = &mapsStorage{}
+)
 
 // mapsStorage stores map files for every frontend. The on-disk layout is
 // delegated to layout; everything else is shared by all layouts.

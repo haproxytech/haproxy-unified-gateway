@@ -76,36 +76,63 @@ var MapFilesTypes = []string{
 	TCP_ROUTE_MAP,
 }
 
+// CertStorage is the certificate model Gate needs: where a certificate lives
+// and its content. The Gate library never touches the files.
 type CertStorage interface {
 	// CertPath returns the FilePath for the a Certificate
 	CertPath(secretKey client.ObjectKey) futils.FilePath
 	// NewCertificateData returns the new CertificateData for a given secret
 	NewCertificateData(secret *v1.Secret) (certificate.CertificateData, error)
+}
+
+// CrtListStorage is the crt-list model Gate needs: its path and its content.
+type CrtListStorage interface {
+	// CertListPath returns the FilePath for the crt-file file.
+	CertListPath(virtualListenerName string) futils.FilePath
+	// NewCrtListData returns the new CrtListData
+	NewCrtListData(virtualListenerName string, secretKeys map[client.ObjectKey]struct{}) certificate.CrtListData
+}
+
+// CertificateStorage is what the Gate library consumes. An embedder that keeps
+// certificates off the local filesystem implements only these four methods.
+type CertificateStorage interface {
+	CertStorage
+	CrtListStorage
+}
+
+// CertMaintenance is the certificate disk side, used only by the applier.
+type CertMaintenance interface {
 	WriteOnDisk(certData certificate.CertificateData) error
 	DeleteFromDisk(certData certificate.CertificateData) error
 	// DeleteEmptyCertsDir checks and deletes subdirectories directly
 	// under the certs Base Dir (namespace level)
 	DeleteEmptyCertsDir() error
 }
-type CrtListStorage interface {
-	// CertListPath returns the FilePath for the crt-file file.
-	CertListPath(virtualListenerName string) futils.FilePath
+
+// CrtListMaintenance is the crt-list disk side, used only by the applier.
+type CrtListMaintenance interface {
 	// DeleteCrtListFromDisk deletes a crt-list from disk
 	DeleteCrtListFromDisk(crtListData certificate.CrtListData) error
-	// NewCrtListData returns the new CrtListData
-	NewCrtListData(virtualListenerName string, secretKeys map[client.ObjectKey]struct{}) certificate.CrtListData
 	// WriteCrtListOnDisk writes a new crt-list on disk
 	WriteCrtListOnDisk(crtList certificate.CrtListData) error
 }
 
-type CertificateStorage interface {
-	CertStorage
-	CrtListStorage
+// CertificateMaintenance is what the HUG applier writes and removes.
+type CertificateMaintenance interface {
+	CertMaintenance
+	CrtListMaintenance
 }
 
+// CertificateStorageAll is what the HUG constructors return: Gate reads the
+// model, the applier maintains the files.
+type CertificateStorageAll interface {
+	CertificateStorage
+	CertificateMaintenance
+}
+
+// MapsStorage is the map state Gate reads and updates. The Gate library never
+// writes, stats or removes a map file.
 type MapsStorage interface {
-	DeleteMapsDirectoryForFrontend(frontendName string) error
-	RemoveOrphanMapsDirectories(referencedFrontends []string) error
 	GetPathExactMapFile(frontendName string) *maps.MapFileState
 	GetPathPrefixMapFile(frontendName string) *maps.MapFileState
 	GetPathRegexMapFile(frontendName string) *maps.MapFileState
@@ -119,11 +146,24 @@ type MapsStorage interface {
 	ProcessMapFiles()
 }
 
+// MapsMaintenance is the map disk side, used only by the applier.
+type MapsMaintenance interface {
+	DeleteMapsDirectoryForFrontend(frontendName string) error
+	RemoveOrphanMapsDirectories(referencedFrontends []string) error
+}
+
+// MapsStorageAll is what the HUG constructors return: Gate reads the state,
+// the applier maintains the files.
+type MapsStorageAll interface {
+	MapsStorage
+	MapsMaintenance
+}
+
 // NewMapsStorage creates a new instance of MapsStorage with the given logger and maps base directory.
 // It returns a pointer to the new instance.
 // The logger is used to log messages related to the MapsStorage instance.
 // The maps base directory is the directory where the maps storage will store the maps files.
-func NewMapsStorage(logger *slog.Logger, mapsBaseDir string, structureType StructureType) MapsStorage {
+func NewMapsStorage(logger *slog.Logger, mapsBaseDir string, structureType StructureType) MapsStorageAll {
 	var layout mapFileLayout
 	switch structureType {
 	case StructureTypeMapsDefault:
@@ -138,7 +178,7 @@ func NewMapsStorage(logger *slog.Logger, mapsBaseDir string, structureType Struc
 
 // create a new instance of CertificateStorage according to structureType.
 // it returns an error if the creation of the storage failed or if the structureType is not supported (ie unknown).
-func NewCertificateStorage(baseLogger *slog.Logger, structureType StructureType, linkID, certsBaseDir, certFileBaseDir string) (CertificateStorage, error) {
+func NewCertificateStorage(baseLogger *slog.Logger, structureType StructureType, linkID, certsBaseDir, certFileBaseDir string) (CertificateStorageAll, error) {
 	logger := baseLogger.With(logging.LogAttrCategory(logging.LogCategoryCertsStorage))
 
 	switch structureType {

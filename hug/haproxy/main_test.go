@@ -31,7 +31,6 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,40 +55,12 @@ func (f *fakeMapsStorage) DeleteMapsDirectoryForFrontend(frontendName string) er
 
 func (*fakeMapsStorage) RemoveOrphanMapsDirectories([]string) error { return nil }
 
-func (*fakeMapsStorage) GetPathExactMapFile(string) *maps.MapFileState { return nil }
-
-func (*fakeMapsStorage) GetPathPrefixMapFile(string) *maps.MapFileState { return nil }
-
-func (*fakeMapsStorage) GetPathRegexMapFile(string) *maps.MapFileState { return nil }
-
-func (*fakeMapsStorage) GetSniMapFile(string) *maps.MapFileState { return nil }
-
-func (*fakeMapsStorage) GetTCPRouteMapFile(string) *maps.MapFileState { return nil }
-
-func (*fakeMapsStorage) GetListenerExactMatchMapFile(string) *maps.MapFileState { return nil }
-
-func (*fakeMapsStorage) GetListenerWildcardMatchMapFile(string) *maps.MapFileState {
-	return nil
-}
-
-func (*fakeMapsStorage) GetListenerRouteExactMatchMapFile(string) *maps.MapFileState {
-	return nil
-}
-
-func (*fakeMapsStorage) GetListenerRouteWildcardMatchMapFile(string) *maps.MapFileState {
-	return nil
-}
-
-func (*fakeMapsStorage) GetMaps() map[string]map[string]*maps.MapFileState { return nil }
-
-func (*fakeMapsStorage) ProcessMapFiles() {}
-
 type testManagerConfig struct {
 	client                api.HAProxyClient
 	process               process.Process
 	logger                *slog.Logger
-	mapsStorage           storage.MapsStorage
-	certStorage           storage.CertificateStorage
+	mapsStorage           storage.MapsMaintenance
+	certStorage           storage.CertificateMaintenance
 	reload                reload.Recorder
 	params                params.Params
 	serverRuntime         serverRuntimeOps

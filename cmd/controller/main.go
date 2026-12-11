@@ -123,8 +123,8 @@ func main() {
 // diff and result channels, and starts the applier.
 func startHaproxyAppManager(
 	ctx context.Context, wg *sync.WaitGroup, cntlr *controller.Controller,
-	hugConfig hugconfig.HUGConfig, mapsStorage storage.MapsStorage,
-	certificateStorage storage.CertificateStorage,
+	hugConfig hugconfig.HUGConfig, mapsStorage storage.MapsMaintenance,
+	certificateStorage storage.CertificateMaintenance,
 ) (haproxymgr.AppManager, error) {
 	gateconfig := cntlr.Configuration
 	applierReload := reload.NewRecorder(gateconfig.Logger)

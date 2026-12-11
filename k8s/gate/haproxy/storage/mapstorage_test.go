@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestMapsStorage(t *testing.T, mapsBaseDir string) MapsStorage {
+func newTestMapsStorage(t *testing.T, mapsBaseDir string) MapsStorageAll {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{}))
 
