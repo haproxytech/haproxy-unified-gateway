@@ -297,7 +297,7 @@ tests-GW-API-{{.CI}}:
   script:
     # The shared data plane suite runs as its own job, in parallel with this one.
     - PKG=$(go list ./... | grep -v '/test/integration/shared$' | paste -sd ' ' -)
-    - GWAPI_VERSION={{.Short}} task test PKG="$PKG"
+    - GWAPI_VERSION={{.Short}} task test PKG="$PKG" PARALLEL=4
   artifacts:
     when: always
     paths:

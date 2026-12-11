@@ -81,6 +81,7 @@ tasks:
       PKG: '{{default "./..." .PKG}}'
       FORMAT: '{{default "testdox" .FORMAT}}'
       SEQUENTIAL: '{{default "false" .SEQUENTIAL}}'
+      PARALLEL: '{{default "" .PARALLEL}}'
       POD_IP: "1.2.3.4"
       POD_NAME: "hug-7469984948-qgnfw"
       POD_NAMESPACE: "hug"
@@ -100,6 +101,7 @@ tasks:
           --format-hide-empty-pkg \
           -- -count=1 \
             {{if eq .SEQUENTIAL "true"}}-p 1{{end}}\
+            {{if .PARALLEL}}-p {{.PARALLEL}}{{end}}\
             -tags="{{.TEST_TAGS}}" \
             -failfast \
             -v \

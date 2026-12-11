@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	timeout  = time.Second * 15
+	timeout  = time.Second * 30
 	interval = time.Second * 1
 
 	// hugConfNamespace is the namespace where HugConf must reside.
