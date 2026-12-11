@@ -14,7 +14,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var _ CertificateStorage = &FlatCertificateStorage{}
+var (
+	_ CertificateStorage     = &FlatCertificateStorage{}
+	_ CertificateMaintenance = &FlatCertificateStorage{}
+)
 
 // FlatCertificateStorage stores certificates and crt-list files in flat directories using link-scoped file names.
 // cert lists are stored under CertListBaseDir/<linkID>_virtualListenerName.
@@ -33,7 +36,7 @@ type FlatCertificateStorage struct {
 
 // NewFlatCertificateStorage creates a new FlatCertificateStorage instance.
 // it returns no error.
-func NewFlatCertificateStorage(certsBaseDir string, certFileBaseDir string, logger *slog.Logger, linkID string) (CertificateStorage, error) {
+func NewFlatCertificateStorage(certsBaseDir string, certFileBaseDir string, logger *slog.Logger, linkID string) (CertificateStorageAll, error) {
 	cs := FlatCertificateStorage{
 		CertsBaseDir:    certsBaseDir,
 		CertListBaseDir: certFileBaseDir,

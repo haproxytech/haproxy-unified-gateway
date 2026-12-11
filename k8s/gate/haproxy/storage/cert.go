@@ -31,7 +31,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var _ CertStorage = &CertificateStorageDefault{}
+var (
+	_ CertStorage     = &CertificateStorageDefault{}
+	_ CertMaintenance = &CertificateStorageDefault{}
+)
 
 // CertificateStorageDefault handles a default storage for certificates
 type CertificateStorageDefault struct {
@@ -44,7 +47,7 @@ type CertificateStorageDefault struct {
 	LinkID           string
 }
 
-func NewDefaultCertificateStorage(certsBaseDir string, certFileBaseDir string, logger *slog.Logger, linkID string) (CertificateStorage, error) {
+func NewDefaultCertificateStorage(certsBaseDir string, certFileBaseDir string, logger *slog.Logger, linkID string) (CertificateStorageAll, error) {
 	cs := CertificateStorageDefault{
 		CertsBaseDir:     certsBaseDir,
 		CertFilesBaseDir: certFileBaseDir,
