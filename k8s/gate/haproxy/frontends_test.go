@@ -20,8 +20,12 @@ import (
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/protocols"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
+	"github.com/stretchr/testify/require"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // TestTLSPassthroughRulesScopeConsistency guards against scope drift between
@@ -326,4 +330,33 @@ func TestBindParamsAcceptProxy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A VirtualListener processed while one of its listeners was not programmed can
+// become "unchanged" once that listener appears. Its listener hostname maps must
+// still be refilled, or the new listener is never selectable and a stale entry
+// written by an earlier incarnation is never cleared.
+func TestUnchangedVirtualListenerRefillsListenerMaps(t *testing.T) {
+	mgr := newTestHaproxyConfMgr(t)
+	const vlName = "http_8080"
+	vListener := tree.NewVirtualListener(protocols.ProtocolCategoryInsecure, 8080)
+	vListener.Listeners = []*tree.Listener{{
+		K8sGatewayListener:  &gatewayv1.Listener{Name: "http", Protocol: gatewayv1.HTTPProtocolType},
+		VirtualListenerName: vlName,
+	}}
+	vListener.Status = store.StatusUnchanged
+	mgr.controllerStore.GateTree.VirtualListeners = map[string]*tree.VirtualListener{vlName: vListener}
+
+	listenerWildcardMap := mgr.params.mapsStorage.GetListenerWildcardMatchMapFile(mgr.getFrontendName(vlName))
+	listenerWildcardMap.Entries = map[maps.EntryKey]*maps.EntryValue{}
+	listenerWildcardMap.EntriesByResource = map[maps.ResourceOrigin]map[maps.EntryKey]struct{}{}
+
+	require.NoError(t, mgr.processVirtualListener())
+	mgr.params.mapsStorage.ProcessMapFiles()
+
+	want := 0
+	for _, entry := range listenerWildcardMap.Entries {
+		want += len(entry.DesiredValue)
+	}
+	require.Equal(t, 1, want, "an unchanged virtual listener must refill its listener maps")
 }
