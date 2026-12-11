@@ -130,10 +130,11 @@ func (b *RouteMgrImpl) applyHTTPRouteListenerMaps(
 	listenerKeyName := listener.Key().String()
 	routeOrigin := maps.NewRouteOrigin("HTTPRoute", listenerKeyName, routeKey)
 
-	switch route.TreeStatus.Status {
-	case store.StatusUnchanged:
-		return
-	case store.StatusDeleted:
+	// An unchanged route is filled too: its listener may only now have become
+	// programmed, in which case the route was skipped when it did change and
+	// nothing else would ever fill its maps. Applying the same intents again is
+	// idempotent (unchanged candidates resolve to no operation).
+	if route.TreeStatus.Status == store.StatusDeleted {
 		listenerRouteExactMap.RemoveEntriesFrom(routeOrigin)
 		listenerRouteWildcardMap.RemoveEntriesFrom(routeOrigin)
 		return
@@ -241,14 +242,14 @@ func (b *RouteMgrImpl) fillMapsForTLSRoutes() {
 				routeValueName := listener.Key().String() + "/" + routeKey.String()
 				routeOrigin := maps.NewRouteOrigin("TLSRoute", listener.Key().String(), routeKey)
 				mapSNIMap := mapsStorage.GetSniMapFile(frontendName)
+				// Fill unchanged routes too: a listener may only now be
+				// programmed, and the idempotent apply keeps the maps converged.
 				switch route.TreeStatus.Status {
-				case store.StatusUnchanged:
-					continue
-				case store.StatusUpserted:
-					err := b.onUpsertedTLSRoute(routeOrigin, routeValueName, route, mapSNIMap)
-					errs.Add(err)
 				case store.StatusDeleted:
 					err := b.onDeletedTLSRoute(routeOrigin, route, mapSNIMap)
+					errs.Add(err)
+				default:
+					err := b.onUpsertedTLSRoute(routeOrigin, routeValueName, route, mapSNIMap)
 					errs.Add(err)
 				}
 			}
@@ -291,10 +292,11 @@ func (b *RouteMgrImpl) applyTLSRouteListenerMaps(
 	listenerKeyName := listener.Key().String()
 	routeOrigin := maps.NewRouteOrigin("TLSRoute", listenerKeyName, routeKey)
 
-	switch route.TreeStatus.Status {
-	case store.StatusUnchanged:
-		return
-	case store.StatusDeleted:
+	// An unchanged route is filled too: its listener may only now have become
+	// programmed, in which case the route was skipped when it did change and
+	// nothing else would ever fill its maps. Applying the same intents again is
+	// idempotent (unchanged candidates resolve to no operation).
+	if route.TreeStatus.Status == store.StatusDeleted {
 		listenerRouteExactMap.RemoveEntriesFrom(routeOrigin)
 		listenerRouteWildcardMap.RemoveEntriesFrom(routeOrigin)
 		return
@@ -500,14 +502,14 @@ func (b *RouteMgrImpl) fillMapsForHTTPRoutes() {
 				mapPrefix := mapsStorage.GetPathPrefixMapFile(frontendName)
 				mapRegex := mapsStorage.GetPathRegexMapFile(frontendName)
 
+				// Fill unchanged routes too: a listener may only now be
+				// programmed, and the idempotent apply keeps the maps converged.
 				switch route.TreeStatus.Status {
-				case store.StatusUnchanged:
-					continue
-				case store.StatusUpserted:
-					err := b.onUpsertedHTTPRoute(origin, routeValueName, route, mapExact, mapPrefix, mapRegex)
-					errs.Add(err)
 				case store.StatusDeleted:
 					err := b.onDeletedHTTPRoute(origin, route, mapExact, mapPrefix, mapRegex)
+					errs.Add(err)
+				default:
+					err := b.onUpsertedHTTPRoute(origin, routeValueName, route, mapExact, mapPrefix, mapRegex)
 					errs.Add(err)
 				}
 			}

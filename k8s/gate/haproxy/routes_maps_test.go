@@ -211,3 +211,47 @@ func TestRouteMapCleanupPreservesAnotherKind(t *testing.T) {
 		}
 	}
 }
+
+// A route can be processed in a cycle where its listener is not programmed yet:
+// the listener has no VirtualListenerName and the map fill skips it. When the
+// listener is programmed later the route itself is unchanged, so the maps must
+// still be refilled -- otherwise the entries never appear (or a stale entry
+// written by an earlier incarnation is never cleared).
+func TestUnchangedRouteRefillsMapsForAListenerProgrammedLater(t *testing.T) {
+	f := newRouteMapsFixture(t)
+	f.manager.fillMaps()
+	require.Equal(t, 1, desiredMapValues(f.httpPaths), "initial path map")
+	require.Equal(t, 1, desiredMapValues(f.httpHosts), "initial listener-route map")
+
+	// Simulate the listener having been unprogrammed when the route last changed:
+	// the map states hold nothing for it, and the route is not upserted again.
+	f.httpPaths.Entries = map[maps.EntryKey]*maps.EntryValue{}
+	f.httpPaths.EntriesByResource = map[maps.ResourceOrigin]map[maps.EntryKey]struct{}{}
+	f.httpHosts.Entries = map[maps.EntryKey]*maps.EntryValue{}
+	f.httpHosts.EntriesByResource = map[maps.ResourceOrigin]map[maps.EntryKey]struct{}{}
+	f.reset()
+
+	f.manager.fillMaps()
+
+	require.Equal(t, 1, desiredMapValues(f.httpPaths),
+		"an unchanged route must refill the path map once its listener is programmed")
+	require.Equal(t, 1, desiredMapValues(f.httpHosts),
+		"an unchanged route must refill the listener-route map once its listener is programmed")
+}
+
+// Refilling an unchanged route every cycle must stay a no-op: it exists to pick
+// up a listener that became programmed later, not to resend the maps.
+func TestUnchangedRouteRefillProducesNoPendingDiff(t *testing.T) {
+	f := newRouteMapsFixture(t)
+	f.manager.fillMaps()
+	f.manager.ResetMapFiles()
+
+	f.reset()
+	f.manager.fillMaps()
+
+	for name, mapFile := range map[string]*maps.MapFileState{"path": f.httpPaths, "listener-route": f.httpHosts} {
+		for entryKey, entry := range mapFile.Entries {
+			require.Emptyf(t, entry.DiffValue, "refilling an unchanged route produced a %s diff for %v", name, entryKey)
+		}
+	}
+}
