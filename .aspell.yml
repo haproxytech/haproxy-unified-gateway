@@ -42,6 +42,7 @@ allowed:
   - https
   - hostnames
   - init
+  - injectable
   - ipv
   - json
   - keymap
