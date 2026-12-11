@@ -47,6 +47,7 @@ Available options:
 | MapStorageType | `structureType`(storage.StructureType) |
 | MetricsConfig | `metricsConfig`(config.MetricsConfig) |
 | Namespaces | `namespaces`(*ast.ArrayType) |
+| RegexValidator | `validator`(maps.RegexValidator) |
 | RestConfig |  |
 | RuntimeUpdate | `timeout`(time.Duration) |
 | ServerNameTemplate | `template`(string) |
@@ -235,6 +236,9 @@ controller, err := controller.New(opt.HaproxyConfChannel(treeCh))
 
 ### HaproxyDirs
 
+HaproxyDirs sets the HAProxy directories, including the binary path used by
+the applier. It does not wire a regex compile check: an embedder that has a
+binary to ask supplies one with RegexValidator.
 
 Example:
 ```go
@@ -421,6 +425,22 @@ import (
 )
 
 controller, err := controller.New(opt.Namespaces(namespaces))
+```
+
+### RegexValidator
+
+RegexValidator sets the engine check applied to map_reg patterns. A nil
+validator keeps the Go-only checks, which is what an embedder without an
+HAProxy binary can offer.
+
+Example:
+```go
+import (
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
+)
+
+controller, err := controller.New(opt.RegexValidator(validator))
 ```
 
 ### RestConfig

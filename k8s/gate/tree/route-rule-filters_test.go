@@ -63,7 +63,7 @@ func TestCheckFiltersRejectsUnsafeValues(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rule := &HTTPRouteRule{K8sResource: tt.rule, Valid: true}
-			rule.checkFilters()
+			rule.checkFilters(nil)
 			if rule.CheckFilters.Valid != tt.wantValid || rule.Valid != tt.wantValid {
 				t.Fatalf("CheckFilters.Valid = %v, rule.Valid = %v, want %v", rule.CheckFilters.Valid, rule.Valid, tt.wantValid)
 			}

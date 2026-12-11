@@ -76,6 +76,7 @@ func NewGateTreeBuilder(controllerStore *tree.ControllerStore, cfg GateTreeConfi
 	httpRouteBuilder := tree.NewHTTPRouteBuilder(tree.HTTPRouteBuilderParams{
 		ControllerStore:       controllerStore,
 		MapsStorage:           cfg.MapsStorage,
+		RegexValidator:        cfg.RegexValidator,
 		RuntimeUpdate:         cfg.RuntimeUpdateHaproxy,
 		ReferenceGrantManager: referenceGrantManager,
 	})

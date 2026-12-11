@@ -19,6 +19,7 @@ import (
 	"log/slog"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
@@ -32,6 +33,7 @@ type HTTPRouteBuilderImpl struct {
 	mapsStorage storage.MapsStorage
 	*ControllerStore
 	referenceGrantManager *ReferenceGrantManager
+	regexValidator        maps.RegexValidator
 	// runtimeUpdate indicates if the builder should trigger a runtime update of haproxy
 	// when a map is changed
 	runtimeUpdate bool
@@ -41,7 +43,8 @@ type HTTPRouteBuilderParams struct {
 	storage.MapsStorage
 	*ControllerStore
 	*ReferenceGrantManager
-	RuntimeUpdate bool
+	RegexValidator maps.RegexValidator
+	RuntimeUpdate  bool
 }
 
 func NewHTTPRouteBuilder(params HTTPRouteBuilderParams) Builder {
@@ -49,6 +52,7 @@ func NewHTTPRouteBuilder(params HTTPRouteBuilderParams) Builder {
 		ControllerStore:       params.ControllerStore,
 		mapsStorage:           params.MapsStorage,
 		runtimeUpdate:         params.RuntimeUpdate,
+		regexValidator:        params.RegexValidator,
 		referenceGrantManager: params.ReferenceGrantManager,
 	}
 }
@@ -184,6 +188,6 @@ func (b *HTTPRouteBuilderImpl) buildRules(httpRoute *HTTPRoute) {
 	// Performs all needed checks
 	for _, rule := range httpRoute.Rules {
 		rule.checkBackendRef(httpRoute, *b.ControllerStore, b.referenceGrantManager)
-		rule.checkFilters()
+		rule.checkFilters(b.regexValidator)
 	}
 }

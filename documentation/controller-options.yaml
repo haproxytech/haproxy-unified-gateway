@@ -81,7 +81,10 @@ HaproxyConfChannel:
           type: '*ast.ChanType'
 HaproxyDirs:
     name: HaproxyDirs
-    comment: ""
+    comment: |
+        HaproxyDirs sets the HAProxy directories, including the binary path used by
+        the applier. It does not wire a regex compile check: an embedder that has a
+        binary to ask supplies one with RegexValidator.
     args:
         - name: dirs
           type: haproxy.HaproxyDirs
@@ -175,6 +178,15 @@ Namespaces:
     args:
         - name: namespaces
           type: '*ast.ArrayType'
+RegexValidator:
+    name: RegexValidator
+    comment: |
+        RegexValidator sets the engine check applied to map_reg patterns. A nil
+        validator keeps the Go-only checks, which is what an embedder without an
+        HAProxy binary can offer.
+    args:
+        - name: validator
+          type: maps.RegexValidator
 RestConfig:
     name: RestConfig
     comment: |

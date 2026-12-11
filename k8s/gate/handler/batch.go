@@ -25,6 +25,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/hugservice"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
@@ -62,6 +63,9 @@ type GateTreeConfig struct {
 	ExtractGVK                 utilsk8s.ExtractGVK
 	TransferHaproxyConfChannel chan diffs.HaproxyConfDiffs
 	ApplyResultChannel         <-chan diffs.HaproxyConfResult
+	// RegexValidator checks a map_reg pattern against the dialect the HAProxy
+	// that will load the map compiles it with. nil keeps the Go-only checks.
+	RegexValidator maps.RegexValidator
 	//  Namespace and name of the controller conf CRD
 	ControllerConfNsName types.NamespacedName
 	// ControllerName

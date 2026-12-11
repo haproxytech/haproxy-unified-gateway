@@ -24,6 +24,7 @@ import (
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/lmittmann/tint"
@@ -45,6 +46,9 @@ type Configuration struct {
 	// ApplyResultChannel carries the applier's outcome back to the controller. It
 	// is status feedback only: no diff computation reads it.
 	ApplyResultChannel <-chan diffs.HaproxyConfResult
+	// RegexValidator checks a map_reg pattern against the dialect the HAProxy
+	// that will load the map compiles it with. nil keeps the Go-only checks.
+	RegexValidator maps.RegexValidator
 	// ControllerPodConfig contains information about this Pod.
 	ControllerPodConfig ControllerPodConfig
 	//  Namespace and name of the controller conf CRD:  HugConf

@@ -15,6 +15,7 @@
 package tree
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -47,7 +48,7 @@ func TestCheckFiltersRejectsUnsafePaths(t *testing.T) {
 				}},
 				Valid: true,
 			}
-			rule.checkFilters()
+			rule.checkFilters(nil)
 			if rule.CheckFilters.Valid != tt.wantValid || rule.Valid != tt.wantValid {
 				t.Fatalf("CheckFilters.Valid = %v, rule.Valid = %v, want %v", rule.CheckFilters.Valid, rule.Valid, tt.wantValid)
 			}
@@ -59,5 +60,28 @@ func TestCheckFiltersRejectsUnsafePaths(t *testing.T) {
 				t.Errorf("condition message %q does not contain %q", msg, "invalid path")
 			}
 		})
+	}
+}
+
+// The validator an embedder injects is what decides whether a pattern compiles
+// in the dialect of the HAProxy that will load the map: a value Go accepts must
+// still be refused when the validator refuses it.
+func TestCheckFiltersUsesInjectedRegexValidator(t *testing.T) {
+	pathType := gatewayv1.PathMatchRegularExpression
+	path := "/v[0-9]+"
+	rule := &HTTPRouteRule{
+		K8sResource: gatewayv1.HTTPRouteRule{Matches: []gatewayv1.HTTPRouteMatch{
+			{Path: &gatewayv1.HTTPPathMatch{Type: &pathType, Value: &path}},
+		}},
+		Valid: true,
+	}
+	rule.checkFilters(func(string) error { return errors.New("engine refused it") })
+
+	if rule.CheckFilters.Valid {
+		t.Fatal("a validator error must invalidate the rule")
+	}
+	msg := rule.CheckFilters.Conditions.GetMessage("Accepted")
+	if !strings.Contains(msg, "engine refused it") {
+		t.Errorf("condition message %q does not carry the validator error", msg)
 	}
 }

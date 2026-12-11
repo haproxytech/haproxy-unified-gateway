@@ -97,7 +97,7 @@ func (r *HTTPRouteRule) checkBackendRef(httpRoute *HTTPRoute, controllerStore Co
 // to be set to false so that no HAProxy backend is created for the rule.
 // Unsupported Extended filters (e.g. RequestMirror) are silently ignored: the
 // route rule remains valid and all supported filters still apply.
-func (r *HTTPRouteRule) checkFilters() {
+func (r *HTTPRouteRule) checkFilters(checkRegex maps.RegexValidator) {
 	// The path becomes a map key, and map keys cannot hold separators.
 	// shortcut: reported through CheckFilters, so the status reason reads
 	// IncompatibleFilters; upgrade when this branch gets a match check result.
@@ -114,7 +114,7 @@ func (r *HTTPRouteRule) checkFilters() {
 		}
 		if match.Path != nil && match.Path.Value != nil && match.Path.Type != nil &&
 			*match.Path.Type == gatewayv1.PathMatchRegularExpression {
-			if err := maps.ValidateRegexPath(*match.Path.Value); err != nil {
+			if err := maps.ValidateRegexPath(*match.Path.Value, checkRegex); err != nil {
 				r.CheckFilters = CheckResult{
 					Valid: false,
 					Conditions: rc.ConditionKOAcceptedIncompatibleFilters(fmt.Sprintf(

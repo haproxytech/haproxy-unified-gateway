@@ -20,6 +20,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/constants"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	opt "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options"
 
@@ -65,6 +66,9 @@ func SetupGateConfig(hugConfig hugconfig.HUGConfig) gateconfig.GateConfigOptions
 		opt.IPV4BindAddr(hugConfig.IPV4BindAddr),
 		opt.IPV6BindAddr(hugConfig.IPV6BindAddr),
 		opt.HaproxyDirs(hugConfig.HaproxyDirs),
+		// Ask the HAProxy that loads the maps, not Go, whether a map_reg
+		// pattern compiles.
+		opt.RegexValidator(maps.NewHAProxyRegexValidator(hugConfig.HaproxyDirs.HaproxyBinary)),
 		opt.LinkID(linkID),
 		opt.InitialStructured(initialStructured),
 		opt.CacheReSyncPeriod(hugConfig.CacheResyncPeriod),
