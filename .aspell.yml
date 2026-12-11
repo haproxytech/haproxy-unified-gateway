@@ -15,6 +15,7 @@ allowed:
   - crtlistfiles
   - crtlists
   - deployer
+  - embedder
   - endpointslices
   - env
   - entreprise
