@@ -437,4 +437,3 @@ func FilterTLSRouteStatusByControllerName(tlsRouteStatus v1alpha2.TLSRouteStatus
 		Parents: filtered,
 	}
 }
-
