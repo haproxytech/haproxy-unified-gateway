@@ -50,6 +50,17 @@ func NewMapFileState(mapBaseDir, mapFileName string, logger *slog.Logger) *MapFi
 	}
 }
 
+// logDebugState logs the formatted state only when the debug level is enabled:
+// LogAttrs arguments are evaluated before the level filter, and PrettyString
+// formats the whole state.
+func (m *MapFileState) logDebugState(ctx context.Context, msg string) {
+	attrs := []slog.Attr{logging.LogAttrMapFilePath(m.Path.FileName)}
+	if m.logger.Enabled(ctx, slog.LevelDebug) {
+		attrs = append(attrs, logging.LogAttrMapFileContent(m.PrettyString()))
+	}
+	m.logger.LogAttrs(ctx, slog.LevelDebug, msg, attrs...)
+}
+
 // ProcessMapFiles processes the map file and updates the desired values based on the intent operations stored in the map file state.
 // It iterates over each entry/intent for the filename and collects the operations for each backend name.
 // It then fills the desired values with the current values and updates the diff values with the desired operations.
@@ -152,12 +163,7 @@ func (m *MapFileState) ProcessMapFiles() {
 			}
 		}
 	}
-	m.logger.LogAttrs(
-		context.Background(),
-		slog.LevelDebug, "Processed map file",
-		logging.LogAttrMapFilePath(m.Path.FileName),
-		logging.LogAttrMapFileContent(m.PrettyString()),
-	)
+	m.logDebugState(context.Background(), "Processed map file")
 }
 
 // Reset resets the MapFileState to its initial state.
@@ -235,13 +241,6 @@ func (i IntentValue) String() string {
 	return fmt.Sprintf("IntentValue {WeightedBackend: %+v, Operation: %+v}", i.WeightedValue, i.Operation)
 }
 
-func (i IntentValue) Copy() *IntentValue {
-	return &IntentValue{
-		WeightedValue: *i.WeightedValue.Copy(),
-		Operation:     i.Operation,
-	}
-}
-
 type Operation string
 
 const (
@@ -250,67 +249,6 @@ const (
 	Delete Operation = "delete"
 	Empty  Operation = ""
 )
-
-// Clone returns a snapshot that does not alias this state. The applier keeps the
-// snapshot across retries while Gate keeps computing on the original.
-func (m *MapFileState) Clone() *MapFileState {
-	if m == nil {
-		return nil
-	}
-	clone := &MapFileState{
-		Entries:           make(map[EntryKey]*EntryValue, len(m.Entries)),
-		EntriesByResource: make(map[ResourceOrigin]map[EntryKey]struct{}, len(m.EntriesByResource)),
-		logger:            m.logger,
-		Path:              m.Path,
-		PlainValues:       m.PlainValues,
-	}
-	for entryKey, entryValue := range m.Entries {
-		if entryValue == nil {
-			clone.Entries[entryKey] = nil
-			continue
-		}
-		entry := &EntryValue{
-			IntentsByBackendByResouceOrigin: make(map[ResourceOrigin]map[string]*IntentValue,
-				len(entryValue.IntentsByBackendByResouceOrigin)),
-			CurrentValue: make(map[string]*WeightedValue, len(entryValue.CurrentValue)),
-			DiffValue:    make(map[string]*IntentValue, len(entryValue.DiffValue)),
-			DesiredValue: make(map[string]*WeightedValue, len(entryValue.DesiredValue)),
-		}
-		for origin, intents := range entryValue.IntentsByBackendByResouceOrigin {
-			copied := make(map[string]*IntentValue, len(intents))
-			for name, intent := range intents {
-				if intent != nil {
-					copied[name] = intent.Copy()
-				}
-			}
-			entry.IntentsByBackendByResouceOrigin[origin] = copied
-		}
-		for name, value := range entryValue.CurrentValue {
-			if value != nil {
-				entry.CurrentValue[name] = value.Copy()
-			}
-		}
-		for name, value := range entryValue.DiffValue {
-			if value != nil {
-				entry.DiffValue[name] = value.Copy()
-			}
-		}
-		for name, value := range entryValue.DesiredValue {
-			if value != nil {
-				entry.DesiredValue[name] = value.Copy()
-			}
-		}
-		clone.Entries[entryKey] = entry
-	}
-	for origin, keys := range m.EntriesByResource {
-		copied := make(map[EntryKey]struct{}, len(keys))
-		for key := range keys {
-			copied[key] = struct{}{}
-		}
-		clone.EntriesByResource[origin] = copied
-	}
-	return clone
-}
 
 // EntryValue represents all the information necessary to compute the desired state for a given key in the map file.
 type EntryValue struct {
@@ -370,14 +308,6 @@ func (mc *MatchConditions) copy() *MatchConditions {
 	}
 	c := *mc
 	return &c
-}
-
-func (ev EntryValue) CopyDesiredValue() map[string]*WeightedValue {
-	result := map[string]*WeightedValue{}
-	for backendName, weightedBackend := range ev.DesiredValue {
-		result[backendName] = weightedBackend.Copy()
-	}
-	return result
 }
 
 type MapFileState struct {
@@ -514,12 +444,7 @@ func (m *MapFileState) ApplyDesiredBackends(
 		slog.Any("desired backends", desired),
 	)
 
-	m.logger.LogAttrs(
-		context.Background(),
-		slog.LevelDebug, "Before applying desired backends",
-		logging.LogAttrMapFilePath(m.Path.FileName),
-		logging.LogAttrMapFileContent(m.PrettyString()),
-	)
+	m.logDebugState(context.Background(), "Before applying desired backends")
 
 	entriesForResource := m.EntriesByResource[resourceOrigin]
 	if entriesForResource == nil {
@@ -582,12 +507,7 @@ func (m *MapFileState) ApplyDesiredBackends(
 			currentIntent.Operation = Update
 		}
 	}
-	m.logger.LogAttrs(
-		context.Background(),
-		slog.LevelDebug, "After applying desired backends",
-		logging.LogAttrMapFilePath(m.Path.FileName),
-		logging.LogAttrMapFileContent(m.PrettyString()),
-	)
+	m.logDebugState(context.Background(), "After applying desired backends")
 }
 
 // WriteOnDiskIfChanged converges the file on disk to the desired state: it
@@ -611,12 +531,7 @@ func (m *MapFileState) WriteOnDiskIfChanged() error {
 		return err
 	}
 
-	m.logger.LogAttrs(
-		context.Background(),
-		slog.LevelDebug, "Writing map file to disk",
-		logging.LogAttrMapFilePath(m.Path.FileName),
-		logging.LogAttrMapFileContent(m.PrettyString()),
-	)
+	m.logDebugState(context.Background(), "Writing map file to disk")
 
 	// Written aside and renamed: HAProxy must never load a half-written map.
 	return writeMapAtomically(dir, m.Path.FullPath(), content)

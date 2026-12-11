@@ -19,10 +19,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
@@ -33,28 +36,31 @@ import (
 
 func (b *RouteMgrImpl) processRoutes() error {
 	b.fillMaps()
-	// The applier owns delivery: write the changed files and push their entries.
-	// Gate only describes the desired state and moves on.
-	b.topManager.configuration.diffs.Maps = b.buildMapSnapshots()
+	// The applier owns delivery: write the changed entries and push them. Gate
+	// only describes what changed and moves on.
+	b.topManager.configuration.diffs.Maps = b.buildMapDiffs()
 	b.ResetMapFiles()
 	return nil
 }
 
-// buildMapSnapshots clones the map files this cycle changed. Full content, not a
-// pointer to the moving state: the snapshot is retried by the applier while Gate
-// keeps computing.
-func (b *RouteMgrImpl) buildMapSnapshots() map[string]*maps.MapFileState {
-	snapshots := make(map[string]*maps.MapFileState)
-	for _, mapFiles := range b.topManager.params.mapsStorage.GetMaps() {
+// buildMapDiffs converts the map files this cycle changed into entry diffs. The
+// payload is proportional to what changed: unchanged keys never travel.
+func (b *RouteMgrImpl) buildMapDiffs() map[diffs.MapKey]diffs.MapFileDiff {
+	mapDiffs := make(map[diffs.MapKey]diffs.MapFileDiff)
+	// The bucket is the frontend name in the flat layout and
+	// "<base>/<frontend>" in the nested one; its base is the frontend either way.
+	for bucket, mapFiles := range b.topManager.params.mapsStorage.GetMaps() {
+		frontendName := filepath.Base(bucket)
 		for _, mapFile := range mapFiles {
 			if !mapFileNeedsDelivery(mapFile, b.topManager.params.StoreMapsOnDisk, b.topManager.logger) {
 				continue
 			}
-			snapshots[mapFile.Path.FullPath()] = mapFile.Clone()
+			key := diffs.MapKey{Frontend: frontendName, File: mapFile.Path.FileName}
+			mapDiffs[key] = buildMapFileDiff(mapFile, b.topManager.logger)
 		}
 	}
 	if !b.topManager.params.StoreMapsOnDisk {
-		return snapshots
+		return mapDiffs
 	}
 	// A frontend this set creates or updates must find every map file the
 	// configuration loads for it, including the empty placeholders no route
@@ -70,12 +76,12 @@ func (b *RouteMgrImpl) buildMapSnapshots() map[string]*maps.MapFileState {
 		declared[frontendName] = struct{}{}
 	}
 	for frontendName := range declared {
-		b.addFrontendMapSnapshots(snapshots, frontendName)
+		b.addFrontendMapDiffs(mapDiffs, frontendName)
 	}
-	return snapshots
+	return mapDiffs
 }
 
-func (b *RouteMgrImpl) addFrontendMapSnapshots(snapshots map[string]*maps.MapFileState, frontendName string) {
+func (b *RouteMgrImpl) addFrontendMapDiffs(mapDiffs map[diffs.MapKey]diffs.MapFileDiff, frontendName string) {
 	mapsStorage := b.topManager.params.mapsStorage
 	for _, mapFile := range []*maps.MapFileState{
 		mapsStorage.GetPathExactMapFile(frontendName),
@@ -88,10 +94,47 @@ func (b *RouteMgrImpl) addFrontendMapSnapshots(snapshots map[string]*maps.MapFil
 		mapsStorage.GetListenerRouteExactMatchMapFile(frontendName),
 		mapsStorage.GetListenerRouteWildcardMatchMapFile(frontendName),
 	} {
-		if mapFile != nil {
-			snapshots[mapFile.Path.FullPath()] = mapFile.Clone()
+		if mapFile == nil {
+			continue
 		}
+		key := diffs.MapKey{Frontend: frontendName, File: mapFile.Path.FileName}
+		if _, alreadyDelivered := mapDiffs[key]; alreadyDelivered {
+			continue
+		}
+		mapDiffs[key] = diffs.MapFileDiff{}
 	}
+}
+
+// buildMapFileDiff renders the changed entries of one map file. An entry with
+// no pending intent is absent; an unsafe key or value is skipped, exactly as the
+// file writer skips it.
+func buildMapFileDiff(mapFile *maps.MapFileState, logger *slog.Logger) diffs.MapFileDiff {
+	entries := make([]diffs.MapEntryDiff, 0, len(mapFile.Entries))
+	for entryKey, entryValue := range mapFile.Entries {
+		if entryValue == nil || len(entryValue.DiffValue) == 0 {
+			continue
+		}
+		key := entryKey.Hostname + entryKey.Path
+		value := mapFile.BuildValue(entryValue.DesiredValue)
+		if maps.IsUnsafeEntry(key, value) {
+			logger.LogAttrs(context.Background(), slog.LevelError,
+				"Map file entry skipped: separator in key or value",
+				slog.String("key", key), slog.String("value", value))
+			continue
+		}
+		operation := diffs.MapCreate
+		switch {
+		case value == "":
+			operation = diffs.MapDelete
+		case len(entryValue.CurrentValue) > 0:
+			operation = diffs.MapUpdate
+		}
+		entries = append(entries, diffs.MapEntryDiff{Key: key, Op: operation, Value: value})
+	}
+	slices.SortFunc(entries, func(a, b diffs.MapEntryDiff) int {
+		return strings.Compare(a.Key, b.Key)
+	})
+	return diffs.MapFileDiff{Entries: entries}
 }
 
 // mapFileNeedsDelivery reports whether the applier must see this file: it changed,
