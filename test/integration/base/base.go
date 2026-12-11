@@ -81,10 +81,13 @@ func (b *BaseSuite) WaitForApplyIdle() {
 	b.Require().NoError(b.test.WaitForApplyIdle(ctx))
 }
 
-func (b *BaseSuite) SetupSuite(crdRelativePath string, levelsUp int) {
+func (b *BaseSuite) SetupSuite(crdRelativePath string, levelsUp int, opts ...func(*IntTest)) {
 	var err error
 	b.test, err = NewIntTest(b.T(), crdRelativePath, levelsUp)
 	b.Require().NoError(err)
+	for _, opt := range opts {
+		opt(&b.test)
+	}
 
 	b.test.StartTestEnv(b.T())
 	b.startMetricsSampler()
