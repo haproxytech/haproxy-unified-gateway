@@ -48,7 +48,7 @@ type RuntimeYamlParams struct {
 }
 
 const (
-	timeout  = time.Second * 10
+	timeout  = time.Second * 30
 	interval = time.Second * 1
 )
 

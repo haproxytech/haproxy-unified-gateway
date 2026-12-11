@@ -18,7 +18,7 @@ tests-GW-API-1_3_0:
     - export PATH=$PATH:/root/go/bin
     - mkdir -p $METRICS_OUTPUT_DIR
   script:
-    - GWAPI_VERSION=1.3.0 task test
+    - GWAPI_VERSION=1.3.0 task test PARALLEL=4
   artifacts:
     when: always
     paths:

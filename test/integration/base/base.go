@@ -51,7 +51,10 @@ import (
 )
 
 const (
-	timeout               = time.Second * 15
+	// Generous enough for a loaded CI runner: many integration packages start
+	// envtest and HAProxy at the same time, and a 15s window expired during that
+	// startup burst (connection refused, maps not yet applied).
+	timeout               = time.Second * 30
 	interval              = time.Second * 1
 	TestMapThroughRuntime = true
 )
