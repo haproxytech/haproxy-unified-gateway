@@ -352,7 +352,7 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 		return err
 	}
 
-	h.applyPostCommitSideEffects(haproxyCfgDiffs, deletedFrontends, haproxyTechDefaults)
+	h.cleanupCommittedState(haproxyCfgDiffs, deletedFrontends)
 
 	// -----------------
 	// Reload ?
@@ -360,7 +360,25 @@ func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs)
 	// own reasons live in its recorder; a failed reload fails the attempt, and
 	// the replay converges through the API client's create-as-edit and
 	// absent-delete tolerance.
+	//
+	// The reload comes before the runtime pushes because it loads the committed
+	// file and the map and certificate files written before the commit: the
+	// pushes would only repeat that work. Doing them first also puts the runtime
+	// socket between the commit and the reload, and a socket that stops answering
+	// (client-native's read loop returns an empty result when its 30s deadline
+	// expires) delays the configuration the data plane is waiting for.
 	if h.reload.NeedReload() || haproxyCfgDiffs.ReloadNeed {
+		if err = h.reloadIfNeeded(); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	h.applyRuntimeSideEffects(haproxyCfgDiffs, haproxyTechDefaults)
+
+	// A runtime push may have forced the reload: the committed file is then the
+	// only repair left for the process.
+	if h.reload.NeedReload() {
 		if err = h.reloadIfNeeded(); err != nil {
 			return err
 		}
@@ -384,13 +402,13 @@ func (h *AppManagerImpl) markServerRuntimeAttempts(d diffs.HaproxyConfDiffs) {
 	}
 }
 
-// applyPostCommitSideEffects runs the work that may only happen once the
+// cleanupCommittedState runs the disk work that may only happen once the
 // configuration is committed. The frontends the commit no longer declares lose
 // their maps directory now, and only now: doing it during the delete stage would
 // drop the maps of a frontend still in the applied configuration when the commit
 // is rejected. A frontend the commit declares again keeps its directory.
-func (h *AppManagerImpl) applyPostCommitSideEffects(
-	d diffs.HaproxyConfDiffs, deletedFrontends map[string]struct{}, haproxyTechDefaults *models.Defaults,
+func (h *AppManagerImpl) cleanupCommittedState(
+	d diffs.HaproxyConfDiffs, deletedFrontends map[string]struct{},
 ) {
 	h.queueDeletedFrontendsMapsRemoval(d, deletedFrontends)
 	h.removePendingMapsDirectoriesFromFrontends()
@@ -404,6 +422,14 @@ func (h *AppManagerImpl) applyPostCommitSideEffects(
 			logging.LogAttrError(err),
 		)
 	}
+}
+
+// applyRuntimeSideEffects converges the running process without a reload. It only
+// runs when the committed set does not already need one: a reload is what applies
+// the files this function would otherwise push.
+func (h *AppManagerImpl) applyRuntimeSideEffects(
+	d diffs.HaproxyConfDiffs, haproxyTechDefaults *models.Defaults,
+) {
 	if err := h.applyCertificatesToRuntime(d); err != nil {
 		h.logger.LogAttrs(
 			context.Background(), slog.LevelWarn, "certificate runtime update incomplete",
