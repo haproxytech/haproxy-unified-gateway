@@ -295,7 +295,7 @@ tests-GW-API-{{.CI}}:
     - export PATH=$PATH:/root/go/bin
     - mkdir -p $METRICS_OUTPUT_DIR
   script:
-    - GWAPI_VERSION={{.Short}} task test PARALLEL=4
+    - GWAPI_VERSION={{.Short}} task test PARALLEL=8
   artifacts:
     when: always
     paths:
