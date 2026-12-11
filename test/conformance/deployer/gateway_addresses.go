@@ -77,7 +77,7 @@ func WaitForGatewayAddresses(ctx context.Context, reader client.Reader, cfg Conf
 	if err != nil {
 		return fmt.Errorf("gateway address preflight failed: %w\n%s\n"+
 			"If a LoadBalancer Service has no ingress address, check the load-balancer provider "+
-			"(cloud-provider-kind and its Envoy kindccm-* containers for local Kind). "+
+			"(cloud-provider-kind and its kindccm-* proxy containers for local Kind). "+
 			"If the Service already has an IP, check HUG's Gateway address publication. "+
 			"No conformance scenarios were started", err, pending)
 	}
