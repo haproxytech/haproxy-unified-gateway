@@ -586,7 +586,7 @@ func TestValidateRegexPath(t *testing.T) {
 	}
 	for _, value := range valid {
 		t.Run("valid "+value, func(t *testing.T) {
-			if err := ValidateRegexPath(value); err != nil {
+			if err := ValidateRegexPath(value, nil); err != nil {
 				t.Errorf("ValidateRegexPath(%q) = %v, want nil", value, err)
 			}
 		})
@@ -606,7 +606,7 @@ func TestValidateRegexPath(t *testing.T) {
 	}
 	for _, tt := range invalid {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := ValidateRegexPath(tt.value); err == nil {
+			if err := ValidateRegexPath(tt.value, nil); err == nil {
 				t.Errorf("ValidateRegexPath(%q) = nil, want an error", tt.value)
 			}
 		})
@@ -675,7 +675,7 @@ func TestExpensiveRegexIsRejectedEverywhere(t *testing.T) {
 	}); err == nil {
 		t.Error("query regex (a|aa)+$ accepted")
 	}
-	if err := ValidateRegexPath("/(a|aa)+$"); err == nil {
+	if err := ValidateRegexPath("/(a|aa)+$", nil); err == nil {
 		t.Error("path regex /(a|aa)+$ accepted")
 	}
 }

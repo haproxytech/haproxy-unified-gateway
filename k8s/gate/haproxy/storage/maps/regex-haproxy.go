@@ -26,12 +26,10 @@ import (
 	"time"
 )
 
-// HAProxyBinary is the HAProxy that loads the maps, set once at startup.
-// Empty disables the compile check.
-var HAProxyBinary string
-
-// regexVerdicts caches the compile check per pattern: "" when HAProxy accepts it.
-var regexVerdicts sync.Map
+// RegexValidator reports whether pattern compiles in the regex dialect of the
+// HAProxy that will load the map. A nil validator skips the engine-specific
+// check: the Go RE2 checks in ValidateRegexPath still apply.
+type RegexValidator func(pattern string) error
 
 var haproxyRegexError = regexp.MustCompile(`regex '.*' is invalid(?: \(error=(.*), erroffset=\d+\))?`)
 
@@ -45,46 +43,51 @@ frontend probe
   http-request set-var(txn.probe) path,map_reg(%s)
 `
 
-// compilesInHAProxy asks HAProxy itself whether it can compile pattern. Go and
-// HAProxy read regular expressions differently, and a map file holding one
-// HAProxy refuses keeps it from starting. A check that cannot run accepts.
-func compilesInHAProxy(pattern string) error {
-	if HAProxyBinary == "" {
-		return nil
-	}
-	if verdict, ok := regexVerdicts.Load(pattern); ok {
-		return verdictError(verdict.(string))
-	}
-
-	dir, err := os.MkdirTemp("", "hug-regex-probe")
-	if err != nil {
-		return nil
-	}
-	defer os.RemoveAll(dir)
-	mapFile := filepath.Join(dir, "probe.map")
-	cfgFile := filepath.Join(dir, "probe.cfg")
-	if os.WriteFile(mapFile, []byte(pattern+" probe\n"), 0o600) != nil ||
-		os.WriteFile(cfgFile, fmt.Appendf(nil, regexProbeConfig, mapFile), 0o600) != nil {
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, HAProxyBinary, "-c", "-f", cfgFile).CombinedOutput()
-	verdict := ""
-	if err != nil {
-		found := haproxyRegexError.FindSubmatch(out)
-		if found == nil {
-			// Not a verdict on the pattern: do not cache, do not reject.
+// NewHAProxyRegexValidator returns a RegexValidator that asks binary itself
+// whether it can compile the pattern. Go and HAProxy read regular expressions
+// differently, and a map file holding one HAProxy refuses keeps it from
+// starting. Verdicts are cached in the returned closure, so every instance owns
+// its cache. An empty binary, or a probe that cannot run, accepts.
+func NewHAProxyRegexValidator(binary string) RegexValidator {
+	var verdicts sync.Map
+	return func(pattern string) error {
+		if binary == "" {
 			return nil
 		}
-		verdict = "HAProxy cannot compile it"
-		if len(found[1]) > 0 {
-			verdict += ": " + string(found[1])
+		if verdict, ok := verdicts.Load(pattern); ok {
+			return verdictError(verdict.(string))
 		}
+
+		dir, err := os.MkdirTemp("", "hug-regex-probe")
+		if err != nil {
+			return nil
+		}
+		defer os.RemoveAll(dir)
+		mapFile := filepath.Join(dir, "probe.map")
+		cfgFile := filepath.Join(dir, "probe.cfg")
+		if os.WriteFile(mapFile, []byte(pattern+" probe\n"), 0o600) != nil ||
+			os.WriteFile(cfgFile, fmt.Appendf(nil, regexProbeConfig, mapFile), 0o600) != nil {
+			return nil
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, binary, "-c", "-f", cfgFile).CombinedOutput()
+		verdict := ""
+		if err != nil {
+			found := haproxyRegexError.FindSubmatch(out)
+			if found == nil {
+				// Not a verdict on the pattern: do not cache, do not reject.
+				return nil
+			}
+			verdict = "HAProxy cannot compile it"
+			if len(found[1]) > 0 {
+				verdict += ": " + string(found[1])
+			}
+		}
+		verdicts.Store(pattern, verdict)
+		return verdictError(verdict)
 	}
-	regexVerdicts.Store(pattern, verdict)
-	return verdictError(verdict)
 }
 
 func verdictError(verdict string) error {

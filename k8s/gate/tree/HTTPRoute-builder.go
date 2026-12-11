@@ -34,6 +34,7 @@ type HTTPRouteBuilderImpl struct {
 	mapsStorage storage.MapsStorage
 	*ControllerStore
 	referenceGrantManager *ReferenceGrantManager
+	regexValidator        maps.RegexValidator
 	// runtimeUpdate indicates if the builder should trigger a runtime update of haproxy
 	// when a map is changed
 	runtimeUpdate bool
@@ -43,7 +44,8 @@ type HTTPRouteBuilderParams struct {
 	storage.MapsStorage
 	*ControllerStore
 	*ReferenceGrantManager
-	RuntimeUpdate bool
+	RegexValidator maps.RegexValidator
+	RuntimeUpdate  bool
 }
 
 func NewHTTPRouteBuilder(params HTTPRouteBuilderParams) Builder {
@@ -51,6 +53,7 @@ func NewHTTPRouteBuilder(params HTTPRouteBuilderParams) Builder {
 		ControllerStore:       params.ControllerStore,
 		mapsStorage:           params.MapsStorage,
 		runtimeUpdate:         params.RuntimeUpdate,
+		regexValidator:        params.RegexValidator,
 		referenceGrantManager: params.ReferenceGrantManager,
 	}
 }
@@ -188,7 +191,7 @@ func (b *HTTPRouteBuilderImpl) buildRules(httpRoute *HTTPRoute) {
 	for _, rule := range httpRoute.Rules {
 		rule.checkBackendRef(httpRoute, *b.ControllerStore, b.referenceGrantManager)
 		rule.checkFilters()
-		rule.checkMatches()
+		rule.checkMatches(b.regexValidator)
 	}
 
 	// Per-rule caps cannot see the aggregate: several rules can share one map
