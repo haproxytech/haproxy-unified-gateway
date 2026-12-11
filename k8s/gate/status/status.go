@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
@@ -77,7 +78,19 @@ type StatusUpdaterConf struct {
 
 type StatusUpdaterImpl struct {
 	updates chan PreparedStatusUpdates
-	config  StatusUpdaterConf
+	// failedWrites remembers the objects whose last status write failed, keyed by
+	// kind and namespaced name. Preparation is not skipped for them while the
+	// write is outstanding: an unchanged object is otherwise left alone, and the
+	// failed value would never be retried.
+	failedWrites sync.Map
+	config       StatusUpdaterConf
+}
+
+// statusWriteKey identifies one object's status across kinds: a route and a
+// Gateway may share a namespace and name.
+type statusWriteKey struct {
+	Kind string
+	types.NamespacedName
 }
 
 func NewStatusUpdater(cfg StatusUpdaterConf) StatusUpdater {
@@ -183,8 +196,16 @@ func (s *StatusUpdaterImpl) prepareGatewayClassUpdates(gatewayClasses map[types.
 func (s *StatusUpdaterImpl) prepareGatewayUpdates(ctx context.Context, gateways map[types.NamespacedName]*tree.Gateway) PreparedStatusUpdates {
 	controllerAddresses := s.fetchControllerAddresses(ctx)
 	var writes PreparedStatusUpdates
-	for _, gw := range gateways {
-		if gw.TreeStatus.Status == store.StatusDeleted || gw.TreeStatus.Status == "" {
+	for gwKey, gw := range gateways {
+		if gw.TreeStatus.Status == store.StatusDeleted {
+			continue
+		}
+		// An unchanged Gateway is skipped on purpose: rewriting it costs a read and
+		// a comparison for a status that did not move. A write that failed is not
+		// skipped either: the published status may still carry the value this write
+		// was meant to replace, and no later event would bring the Gateway back
+		// through this pass.
+		if gw.TreeStatus.Status == "" && !s.statusWriteFailed("Gateway", gwKey) {
 			continue
 		}
 		s.config.logger.LogAttrs(
@@ -208,7 +229,7 @@ func (s *StatusUpdaterImpl) prepareGatewayUpdates(ctx context.Context, gateways 
 
 		params := StatusUpdateParams[*gatewayv1.Gateway]{
 			Object:        objtypes.ObjectTypeGateway,
-			NsName:        types.NamespacedName{Name: gw.K8sResource.Name, Namespace: gw.K8sResource.Namespace},
+			NsName:        gwKey,
 			StatusPatcher: newGatewayStatusPatcher(gw, gwAddresses, s.config.extractGVK, s.config.logger),
 			Getter:        s.config.client,
 			StatusUpdater: s.config.client.Status(),
@@ -222,10 +243,32 @@ func (s *StatusUpdaterImpl) prepareGatewayUpdates(ctx context.Context, gateways 
 	return writes
 }
 
+// statusWriteFailed reports whether the last status write for this object kind
+// failed and still needs a retry.
+func (s *StatusUpdaterImpl) statusWriteFailed(kind string, key types.NamespacedName) bool {
+	_, failed := s.failedWrites.Load(statusWriteKey{Kind: kind, NamespacedName: key})
+	return failed
+}
+
+// noteStatusWrite records the outcome of one object's status write: a failure
+// is retried by the next preparation pass, a success clears the retry.
+func (s *StatusUpdaterImpl) noteStatusWrite(object client.Object, key types.NamespacedName, err error) {
+	writeKey := statusWriteKey{Kind: s.config.extractGVK(object).Kind, NamespacedName: key}
+	if err != nil {
+		s.failedWrites.Store(writeKey, struct{}{})
+		return
+	}
+	s.failedWrites.Delete(writeKey)
+}
+
 func (s *StatusUpdaterImpl) prepareHTTPRouteUpdates(httpRoutes map[types.NamespacedName]*tree.HTTPRoute) PreparedStatusUpdates {
 	var writes PreparedStatusUpdates
-	for _, route := range httpRoutes {
-		if route.TreeStatus.Status == store.StatusDeleted || route.TreeStatus.Status == "" {
+	for routeKey, route := range httpRoutes {
+		if route.TreeStatus.Status == store.StatusDeleted {
+			continue
+		}
+		// An unchanged object is skipped unless its last write is still owed.
+		if route.TreeStatus.Status == "" && !s.statusWriteFailed("HTTPRoute", routeKey) {
 			continue
 		}
 		s.config.logger.LogAttrs(
@@ -251,8 +294,12 @@ func (s *StatusUpdaterImpl) prepareHTTPRouteUpdates(httpRoutes map[types.Namespa
 
 func (s *StatusUpdaterImpl) prepareTLSRouteUpdates(tlsRoutes map[types.NamespacedName]*tree.TLSRoute) PreparedStatusUpdates {
 	var writes PreparedStatusUpdates
-	for _, tlsRoute := range tlsRoutes {
-		if tlsRoute.TreeStatus.Status == store.StatusDeleted || tlsRoute.TreeStatus.Status == "" {
+	for tlsRouteKey, tlsRoute := range tlsRoutes {
+		if tlsRoute.TreeStatus.Status == store.StatusDeleted {
+			continue
+		}
+		// An unchanged object is skipped unless its last write is still owed.
+		if tlsRoute.TreeStatus.Status == "" && !s.statusWriteFailed("TLSRoute", tlsRouteKey) {
 			continue
 		}
 		s.config.logger.LogAttrs(

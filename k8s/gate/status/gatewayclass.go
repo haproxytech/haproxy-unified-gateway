@@ -37,9 +37,10 @@ func (s *StatusUpdaterImpl) writeGatewayClassStatus(ctx context.Context, params 
 		},
 		TryUpdateStatusFunc(params),
 	)
+	s.noteStatusWrite(params.Object, params.NsName, err)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		s.config.logger.LogAttrs(
-			context.Background(), slog.LevelDebug, // Debug is ok as we will retry with the latest k8s resource
+			context.Background(), slog.LevelWarn,
 			"Failed to update status",
 			logging.LogAttrKeyGVK(params.NsName, params.extractGVK(params.Object)),
 			logging.LogAttrError(err),

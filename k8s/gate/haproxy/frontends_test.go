@@ -299,7 +299,7 @@ func TestUnchangedVirtualListenerRefillsListenerMaps(t *testing.T) {
 	const vlName = "http_8080"
 	vListener := tree.NewVirtualListener(protocols.ProtocolCategoryInsecure, 8080)
 	vListener.Listeners = []*tree.Listener{{
-		K8sGatewayListener:  &gatewayv1.Listener{Name: "http", Protocol: gatewayv1.HTTPProtocolType},
+		K8sResource:         gatewayv1.Listener{Name: "http", Protocol: gatewayv1.HTTPProtocolType},
 		VirtualListenerName: vlName,
 	}}
 	vListener.Status = store.StatusUnchanged
