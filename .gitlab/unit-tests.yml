@@ -20,7 +20,7 @@ tests-GW-API-1_7_0:
   script:
     # The shared data plane suite runs as its own job, in parallel with this one.
     - PKG=$(go list ./... | grep -v '/test/integration/shared$' | paste -sd ' ' -)
-    - GWAPI_VERSION=1.7.0 task test PKG="$PKG" PARALLEL=4
+    - GWAPI_VERSION=1.7.0 task test PKG="$PKG" PARALLEL=8
   artifacts:
     when: always
     paths:
