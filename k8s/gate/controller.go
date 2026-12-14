@@ -142,6 +142,7 @@ func Add(
 		DisableIngressStatusUpdate: cfg.DisableIngressStatusUpdate,
 		HTTPIngressFrontendPort:    cfg.HTTPIngressFrontendPort,
 		HTTPSIngressFrontendPort:   cfg.HTTPSIngressFrontendPort,
+		PortUnavailabilityReasons:  cfg.PortUnavailabilityReasons,
 	}
 	haproxyCfgMgrParams, err := haproxy.NewHaproxyConfMgrParams(extractGVK, cfg.HaproxyParams, certificateStorage, mapsStorage)
 	if err != nil {

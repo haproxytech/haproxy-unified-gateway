@@ -25,6 +25,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/caps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/mgmtports"
 	objtypes "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/object-types"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/protocols"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
@@ -556,14 +557,22 @@ func tlsSecretProblem(secret *v1.Secret) string {
 }
 
 // checkPort rejects the listener when the controller process cannot bind to
-// listener.Port (e.g. privileged port without CAP_NET_BIND_SERVICE). Sets
-// Accepted=False so routes don't silently attach to a listener that will
+// listener.Port (e.g. privileged port without CAP_NET_BIND_SERVICE), and when
+// that port number is one of the instance's own management endpoints (metrics,
+// HAProxy stats). The second case is not a permission: the socket is already
+// held by this process or by the HAProxy this controller drives, in the same
+// network namespace, so no reload can ever bind it and the listener would be
+// accepted by every other check while never serving anything. The Ingress
+// frontend ports are not among them: a Gateway listener of the same protocol
+// sharing one of those frontends is an arrangement the Ingress support allows.
+//
+// Sets Accepted=False so routes don't silently attach to a listener that will
 // never serve traffic; Programmed=Invalid is derived by BuildConditions.
 //
 // Skipped when an earlier check already failed, so the user-visible Reason
 // reflects the first cause (e.g. UnsupportedProtocol) rather than being
 // overwritten by Invalid from this check during the condition merge.
-func (l *Listener) checkPort(portBinder caps.PortBinder) {
+func (l *Listener) checkPort(portBinder caps.PortBinder, portUnavailabilityReasons mgmtports.UnavailabilityReasons) {
 	if portBinder == nil {
 		return
 	}
@@ -574,6 +583,20 @@ func (l *Listener) checkPort(portBinder caps.PortBinder) {
 		return
 	}
 	port := uint16(l.Port())
+	// Before the capability question: a port the instance already serves is
+	// refused whatever the process is allowed to bind, and the capability message
+	// would mislead. The reason is a clause, so the sentence stays right whether
+	// one endpoint holds the port or the two flags that name it contest it.
+	if reason := portUnavailabilityReasons.ReasonFor(port); reason != "" {
+		msg := fmt.Sprintf(
+			"cannot bind to port %d: %s. Choose another port.", port, reason,
+		)
+		l.CheckPort = CheckResult{
+			Valid:      false,
+			Conditions: l.conditionsFor(conditions.VerdictPortNotBindable, msg),
+		}
+		return
+	}
 	if portBinder.CanBind(port) {
 		return
 	}

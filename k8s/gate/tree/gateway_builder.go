@@ -440,7 +440,7 @@ func (b *GatewayBuilderImpl) checkListeners(treeGw *Gateway) {
 			listener.checkProtocol(gateManagedRouteGroupKindsByProtocol)
 			listener.checkConflict(b.ControllerStore.conflictsByPort)
 		}
-		listener.checkPort(b.ControllerStore.PortBinder)
+		listener.checkPort(b.ControllerStore.PortBinder, b.ControllerStore.PortUnavailabilityReasons)
 	}
 }
 

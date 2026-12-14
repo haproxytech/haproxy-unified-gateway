@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"sync"
@@ -71,13 +72,18 @@ func main() {
 	version.PrintVersion()
 
 	// Setup Gate lib configuration from HUG binary configuration
-	opts := start.SetupGateConfig(hugConfig)
+	opts, statsFrontendPorts := start.SetupGateConfig(hugConfig)
 
 	// Start controller
 	cntlr, err := controller.New(opts)
 	if err != nil {
 		panic(err)
 	}
+	// A management port that cannot serve what its flag asks for costs only this
+	// instance's own endpoint, so it is warned about and not refused. Reported
+	// before anything binds, so the first failure the operator reads is the cause
+	// rather than a bind error from HAProxy or from the metrics server.
+	warnOnPortMisconfiguration(ctx, cntlr.Configuration.Logger, hugConfig, statsFrontendPorts)
 	var wg sync.WaitGroup
 	mapsStorage := storage.NewMapsStorage(cntlr.Configuration.Logger, cntlr.Configuration.HaproxyParams.MapsDir, cntlr.Configuration.HaproxyParams.StoreMapsStructureType)
 	certificateStorage, err := storage.NewCertificateStorage(cntlr.Configuration.Logger,
@@ -168,4 +174,18 @@ func startHaproxyAppManager(
 	appManager.Run()
 
 	return appManager, nil
+}
+
+// warnOnPortMisconfiguration reports the flags that cannot serve what they ask
+// for. A management port that cannot bind costs only this instance's own
+// endpoint, so it is warned about and not refused. Reported before anything
+// binds, so the first failure the operator reads is the cause rather than a bind
+// error from HAProxy or from the metrics server.
+func warnOnPortMisconfiguration(
+	ctx context.Context, logger *slog.Logger, hugConfig hugconfig.HUGConfig, statsFrontendPorts []uint16,
+) {
+	for _, warning := range hugConfig.PortConfigWarnings(statsFrontendPorts) {
+		logger.LogAttrs(ctx, slog.LevelWarn, warning,
+			logging.LogAttrCategory(logging.LogCategoryApp))
+	}
 }
