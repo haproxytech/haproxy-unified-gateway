@@ -24,14 +24,33 @@ frontend stats from haproxytech
 
 ## Endpoint
 
-The stats frontend binds to the **stats port**, which defaults to `31024` (configured via `--stats-port`).
+The stats frontend binds to the **stats port**, whose flag default is `1024` (`--stats-port`). The
+example deployments pass `--stats-port=31024` so that the port matches the `stat` container and
+service port they publish, and the rest of this page uses that number.
 
 | What | Port | Path |
 |------|------|------|
 | Prometheus metrics | 31024 | `/metrics` |
 | Stats dashboard | 31024 | `/` |
 
-Both example deployments expose this port as the `stat` container and service port.
+## Reserved Ports
+
+The ports of the instance's own management endpoints are **not available to Gateway listeners**:
+
+- The controller binds `--controller-port` (default `31060`) in its own process.
+- HAProxy binds the ports of the **stats frontend** in the same network namespace.
+
+The stats frontend ports are read from the configuration file, not from `--stats-port` alone.
+`--add-stats-port` only adds or re-points the v4 and v6 binds it knows about, so a bind the file
+declares itself is reserved as well.
+
+A listener on one of those ports could never be served. HUG reports `Accepted=False` (reason `Invalid`)
+on it, names the flag or the file bind holding the port, and creates no frontend for it. Refusing the
+listener is what keeps such a port from blocking every later reload.
+
+HUG also warns at startup when its own ports cannot serve what the flags ask for: a value outside
+`1..65535`, or one port claimed twice. It is a warning and not a startup failure, so an existing
+deployment keeps running.
 
 ## Verify
 
