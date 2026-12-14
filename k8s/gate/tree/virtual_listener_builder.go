@@ -19,8 +19,11 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 var _ Builder = &VirtualListenerBuilderImpl{}
@@ -66,11 +69,7 @@ func (b *VirtualListenerBuilderImpl) ComputeTreeUpdates() {
 
 			// Skip invalid listeners
 			if !listener.Valid {
-				b.Logger.LogAttrs(
-					context.Background(), slog.LevelInfo, "Skipping invalid listener",
-					logging.LogAttrKey(listener.Key().OwnerKey()),
-					slog.String("listener", string(listener.Name())),
-				)
+				b.logSkippedListener(listener)
 				continue
 			}
 
@@ -109,6 +108,59 @@ func (b *VirtualListenerBuilderImpl) ComputeTreeUpdates() {
 	b.resolveFrontendPolicyForVirtualListeners()
 	// Update TreeStatus by comparing with PreviousVirtualListeners
 	b.updateVirtualListenerTreeStatus()
+}
+
+// logSkippedListener reports a listener that will get no frontend.
+//
+// The listener of the synthetic Ingress gateway is told apart on purpose. It is
+// the one frontend that carries every Ingress this controller serves, so refusing
+// it drops a whole class of services rather than the listeners of one Gateway,
+// and nothing is published about it: that Gateway has no object in the cluster,
+// so there is no status to read the cause from. Its refusal is therefore a
+// warning, and it names the cause and how many Ingresses are affected. For any
+// other Gateway the status carries that, and the line stays informational.
+//
+// It is emitted on every cycle the listener is refused in, like the line it
+// replaced: a port misconfiguration lasts until a flag is changed, and repeating
+// it is what keeps it visible.
+func (b *VirtualListenerBuilderImpl) logSkippedListener(listener *Listener) {
+	attrs := []slog.Attr{
+		logging.LogAttrKey(listener.Key().OwnerKey()),
+		slog.String("listener", string(listener.Name())),
+	}
+	level := slog.LevelInfo
+	msg := "Skipping invalid listener"
+
+	if gateway := b.ControllerStore.GetGatewayForListener(listener); gateway != nil && gateway.GatewayForIngress {
+		level = slog.LevelWarn
+		msg = "Skipping a listener of the synthetic Ingress gateway: the Ingress traffic it carries is dropped"
+		attrs = append(attrs, slog.Int("ingresses", b.countIngressesServed()))
+		// Only the port check explains itself here: every other refusal of a
+		// Gateway listener reaches the operator through the published status.
+		if cause := listener.CheckPort.Conditions.GetMessage(generic.ConditionType(gatewayv1.ListenerConditionAccepted)); cause != "" {
+			attrs = append(attrs, slog.String("cause", cause))
+		}
+	}
+
+	b.Logger.LogAttrs(context.Background(), level, msg, attrs...)
+}
+
+// countIngressesServed counts the Ingresses this instance serves, which is what a
+// refused Ingress frontend would have carried.
+func (b *VirtualListenerBuilderImpl) countIngressesServed() int {
+	served := 0
+	for _, ingress := range b.ControllerStore.ClusterStore.Ingresses {
+		if ingress == nil {
+			continue
+		}
+		if b.ControllerStore.isIngressClassSupported(
+			utils.PointerDefaultValueIfNil(ingress.Spec.IngressClassName),
+			b.ControllerStore.IngressClass, b.ControllerStore.EmptyIngressClass,
+		) {
+			served++
+		}
+	}
+	return served
 }
 
 // updateVirtualListenerTreeStatus compares current VirtualListeners with PreviousVirtualListeners
