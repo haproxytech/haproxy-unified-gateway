@@ -27,6 +27,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/mgmtports"
 	"github.com/lmittmann/tint"
 	"k8s.io/apimachinery/pkg/types"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/util/validation"
@@ -49,6 +50,25 @@ type Configuration struct {
 	// RegexValidator checks a map_reg pattern against the dialect the HAProxy
 	// that will load the map compiles it with. nil keeps the Go-only checks.
 	RegexValidator maps.RegexValidator
+
+	// RestConfig is an optional pre-built *rest.Config.
+	// NOTE: setting both RestConfig and Kubeconfig will cause resolveClusterConfig to return an error.
+	RestConfig *rest.Config
+
+	// PortUnavailabilityReasons tells, per port, why no listener can be served on
+	// it: this instance holds the port for one of its own management endpoints --
+	// the controller metrics port, the HAProxy stats port. The socket belongs to
+	// this process or to the HAProxy this controller drives, in the same network
+	// namespace, so a listener there is accepted by every other check and still can
+	// never be served.
+	//
+	// The Ingress frontend ports are deliberately absent. A Gateway listener of the
+	// same protocol on one of them shares that frontend, which the Ingress frontends
+	// are built to allow, so refusing the listener would take away an arrangement
+	// that works. An Ingress flag naming a port above is reported as a startup
+	// warning (HUGConfig.PortConfigWarnings), and the Ingress listener itself is
+	// refused by this check, being a listener like any other.
+	PortUnavailabilityReasons mgmtports.UnavailabilityReasons
 	// ControllerPodConfig contains information about this Pod.
 	ControllerPodConfig ControllerPodConfig
 	//  Namespace and name of the controller conf CRD:  HugConf
@@ -60,10 +80,6 @@ type Configuration struct {
 	// Default will be json
 	LogHandlerType logging.LogHandlerType
 	Kubeconfig     string
-
-	// RestConfig is an optional pre-built *rest.Config.
-	// NOTE: setting both RestConfig and Kubeconfig will cause resolveClusterConfig to return an error.
-	RestConfig *rest.Config
 
 	// ControllerName is the name of this controller.
 	// Controller will manage gateway with the same whose class has the same gatewayclasses.spec.controllerName

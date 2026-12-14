@@ -169,3 +169,38 @@ func TestBuildDesiredPortsIsStable(t *testing.T) {
 		t.Fatalf("reconcile is not stable\n  first  = %#v\n  second = %#v", first, second)
 	}
 }
+
+// A VirtualListener port that carries a reserved number must be dropped from the
+// Service port list: the number would appear twice, the apiserver rejects the
+// whole patch, and every other listener would stop being published with it.
+// Neighbouring ports must survive untouched.
+func TestBuildDesiredPortsDropsReservedPortNumber(t *testing.T) {
+	existing := []corev1.ServicePort{
+		port("stat", 31024, 31721),
+		port("metrics", 31060, 31060), // the number a listener must not take
+	}
+	desiredVL := []corev1.ServicePort{
+		vlPort("http-31060", 31060, 0), // collides with the metrics port
+		vlPort("tls-31443", 31443, 0),
+	}
+	want := []corev1.ServicePort{
+		port("stat", 31024, 31721),
+		port("metrics", 31060, 31060),
+		vlPort("tls-31443", 31443, 0), // still published
+	}
+
+	got := buildDesiredPorts(existing, desiredVL)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("buildDesiredPorts() mismatch\n  got  = %#v\n  want = %#v", got, want)
+	}
+
+	// And the port list must not grow a duplicate: the reason the patch would be
+	// refused in the first place.
+	seen := map[int32]bool{}
+	for _, p := range got {
+		if seen[p.Port] {
+			t.Fatalf("duplicate port %d in the desired Service ports: %#v", p.Port, got)
+		}
+		seen[p.Port] = true
+	}
+}
