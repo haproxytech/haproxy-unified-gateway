@@ -42,8 +42,8 @@ For detailed setup instructions, see:
 ## HAProxy Native Metrics
 
 In addition to the controller metrics described below, HAProxy itself exposes Prometheus metrics
-via its built-in `prometheus-exporter` service. These are available on the **stats port** (default: `31024`)
-at the `/metrics` path.
+via its built-in `prometheus-exporter` service. These are available on the **stats port** (default: `1024`,
+set with `--stats-port`; the example deployments pass `--stats-port=31024`) at the `/metrics` path.
 
 This is configured in the default `haproxy.cfg` stats frontend:
 

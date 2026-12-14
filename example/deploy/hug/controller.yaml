@@ -28,6 +28,9 @@ spec:
           args:
             # specify the hugconf CRD location, all other params are in configuration file
             - --hugconf-crd=haproxy-unified-gateway/hugconf
+            # the stats port the Service below publishes: without it HAProxy binds the
+            # flag default (1024) and that service port would reach nothing
+            - --stats-port=31024
             # metrics auth: none (default), kube-rbac, or basic
             # - --metrics-auth=kube-rbac
             # - --metrics-auth=basic

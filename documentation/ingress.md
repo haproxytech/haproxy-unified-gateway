@@ -231,6 +231,14 @@ cover.
   `--http-ingress-frontend-port` at a port already used by a Gateway listener,
   both land in the same virtual listener and thus the same frontend and map
   files. Keep dedicated ports unless you know you want them shared.
+* **The Ingress frontend ports must not be management ports.** Neither
+  `--http-ingress-frontend-port` nor `--https-ingress-frontend-port` may reuse
+  `--controller-port` or `--stats-port`: those sockets are already held by the
+  controller or by HAProxy itself, so the resulting listener is refused
+  (`Accepted=False`) and HUG warns at startup about the collision. Nothing is
+  published about that refusal — the synthetic Gateway has no object in the
+  cluster — so the warning is the only signal, and the Ingress keeps its address
+  while nothing serves its traffic.
 * **The synthetic Gateway is not user-visible.** It has no address, no status and
   no object in the cluster; the Ingress `status.loadBalancer` is filled from the
   controller's own service, not from the synthetic Gateway.
