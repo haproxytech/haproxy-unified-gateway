@@ -35,20 +35,25 @@ service port they publish, and the rest of this page uses that number.
 
 ## Reserved Ports
 
-The stats port and the controller port are **not available to Gateway or ListenerSet listeners**.
-The controller binds `--controller-port` (default `31060`) in its own process and HAProxy binds the
-stats port in the same network namespace, so a listener there could never be served: HUG reports
-`Accepted=False` (reason `Invalid`) on that listener, names the flag holding the port, and creates no
-frontend for it. Refusing the listener is what keeps such a port from blocking every later reload.
+The ports of the instance's own management endpoints are **not available to Gateway or ListenerSet
+listeners**. The controller binds `--controller-port` (default `31060`) in its own process, and HAProxy
+binds the ports of the **stats frontend** in the same network namespace. That frontend set is read from
+the configuration file, not from `--stats-port` alone: `--add-stats-port` only adds or re-points the v4
+and v6 binds it knows about, so a bind the file declares itself is reserved as well.
 
-For the same reason, HUG warns at startup when its own flags cannot serve what they ask for:
-`--controller-port` equal to `--stats-port`, a port outside `1..65535`, or an Ingress frontend port
-(`--http-ingress-frontend-port` / `--https-ingress-frontend-port`) that collides with either of them.
-This is a warning and not a startup failure, so an existing deployment keeps running; the Ingress
-listener in collision is refused like any other listener on a management port. That refusal is not
-published anywhere, because the Gateway serving Ingress has no object in the cluster: the startup
-warning is what tells the operator, and the Ingress keeps the address it is given while nothing
-serves its traffic.
+A listener on one of those ports could never be served: HUG reports `Accepted=False` (reason `Invalid`)
+on it, names the flag — or the file bind — holding the port, and creates no frontend for it. Refusing the
+listener is what keeps such a port from blocking every later reload.
+
+For the same reason, HUG warns at startup when its own ports cannot serve what the flags ask for: a value
+outside `1..65535`, or one port claimed twice. `--controller-port`, `--stats-port`,
+`--http-ingress-frontend-port`, `--https-ingress-frontend-port` and the binds the configuration file
+declares on the stats frontend all count, and no two of them may share a value. One warning per contested
+port names every claimant, and it is a warning rather than a startup failure, so an existing deployment
+keeps running; an Ingress listener in collision is refused like any other listener on a management port.
+That refusal is not published anywhere, because the Gateway serving Ingress has no object in the cluster:
+the startup warning, and the warning logged on each cycle the listener is refused, are what tell the
+operator -- the Ingress keeps the address it is given while nothing serves its traffic.
 
 ## Verify
 
