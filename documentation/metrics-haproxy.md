@@ -24,14 +24,31 @@ frontend stats from haproxytech
 
 ## Endpoint
 
-The stats frontend binds to the **stats port**, which defaults to `31024` (configured via `--stats-port`).
+The stats frontend binds to the **stats port**, whose flag default is `1024` (`--stats-port`). The
+example deployments pass `--stats-port=31024` so that the port matches the `stat` container and
+service port they publish, and the rest of this page uses that number.
 
 | What | Port | Path |
 |------|------|------|
 | Prometheus metrics | 31024 | `/metrics` |
 | Stats dashboard | 31024 | `/` |
 
-Both example deployments expose this port as the `stat` container and service port.
+## Reserved Ports
+
+The stats port and the controller port are **not available to Gateway or ListenerSet listeners**.
+The controller binds `--controller-port` (default `31060`) in its own process and HAProxy binds the
+stats port in the same network namespace, so a listener there could never be served: HUG reports
+`Accepted=False` (reason `Invalid`) on that listener, names the flag holding the port, and creates no
+frontend for it. Refusing the listener is what keeps such a port from blocking every later reload.
+
+For the same reason, HUG warns at startup when its own flags cannot serve what they ask for:
+`--controller-port` equal to `--stats-port`, a port outside `1..65535`, or an Ingress frontend port
+(`--http-ingress-frontend-port` / `--https-ingress-frontend-port`) that collides with either of them.
+This is a warning and not a startup failure, so an existing deployment keeps running; the Ingress
+listener in collision is refused like any other listener on a management port. That refusal is not
+published anywhere, because the Gateway serving Ingress has no object in the cluster: the startup
+warning is what tells the operator, and the Ingress keeps the address it is given while nothing
+serves its traffic.
 
 ## Verify
 
