@@ -27,7 +27,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-func SetupGateConfig(hugConfig hugconfig.HUGConfig) gateconfig.GateConfigOptions {
+// SetupGateConfig builds the gate options from the HUG flags. It also returns the
+// ports the HAProxy stats frontend is bound to: they depend on the binds startup
+// has just added to the configuration file, so they cannot be read before this
+// runs, and listener validation needs them.
+func SetupGateConfig(hugConfig hugconfig.HUGConfig) (gateconfig.GateConfigOptions, []uint16) {
 	metricsConfig := gateconfig.MetricsConfig{
 		Port:              hugConfig.ControllerPort,
 		Enabled:           true,
@@ -49,6 +53,17 @@ func SetupGateConfig(hugConfig hugconfig.HUGConfig) gateconfig.GateConfigOptions
 		panic(err)
 	}
 
+	// The ports this instance serves for its own management endpoints are never
+	// available to a listener: the socket is held by this process or by the
+	// HAProxy it drives, and refusing them here keeps a listener that could never
+	// bind from being accepted (and from blocking every later reload). The stats
+	// frontend is read from the file StructuredFromFile has just updated, so the
+	// ports it really binds are known, not only the ones --stats-port names.
+	statsFrontendPorts, err := startup.StatsFrontendPorts(hugConfig)
+	if err != nil {
+		panic(err)
+	}
+	portUnavailabilityReasons := hugConfig.PortUnavailabilityReasons(statsFrontendPorts)
 	opts := gateconfig.GateConfigOptions{
 		opt.KubeConfig(kubeconfig),
 		opt.ControllerConfCRD(types.NamespacedName{
@@ -65,6 +80,7 @@ func SetupGateConfig(hugConfig hugconfig.HUGConfig) gateconfig.GateConfigOptions
 		opt.HaproxyConfChannel(haproxyConfCh),
 		opt.IPV4BindAddr(hugConfig.IPV4BindAddr),
 		opt.IPV6BindAddr(hugConfig.IPV6BindAddr),
+		opt.PortUnavailabilityReasons(portUnavailabilityReasons),
 		opt.HaproxyDirs(hugConfig.HaproxyDirs),
 		// Ask the HAProxy that loads the maps, not Go, whether a map_reg
 		// pattern compiles.
@@ -93,5 +109,5 @@ func SetupGateConfig(hugConfig hugconfig.HUGConfig) gateconfig.GateConfigOptions
 	if hugConfig.AcceptProxy {
 		opts = append(opts, opt.AcceptProxy())
 	}
-	return opts
+	return opts, statsFrontendPorts
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/caps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/mgmtports"
 	objtypes "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/object-types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -236,14 +237,26 @@ func TestCheckPort_BuildConditions(t *testing.T) {
 		programmedT = generic.ConditionType("Programmed")
 	)
 
+	// The two management endpoints of the instance: a listener on one of them
+	// passes every other check and still can never be served, because the socket
+	// is held by this process or by the HAProxy this controller drives.
+	management := mgmtports.UnavailabilityReasons{
+		31060: "controller metrics endpoint (--controller-port)",
+		1024:  "HAProxy stats frontend (--stats-port)",
+	}
+
 	tests := []struct {
-		name             string
-		port             int32
-		binder           caps.PortBinder
-		wantValid        bool
-		wantAccepted     bool
-		wantAcceptedCond metav1.ConditionStatus
-		wantProgCond     metav1.ConditionStatus
+		name                      string
+		port                      int32
+		binder                    caps.PortBinder
+		portUnavailabilityReasons mgmtports.UnavailabilityReasons
+		wantValid                 bool
+		wantAccepted              bool
+		wantAcceptedCond          metav1.ConditionStatus
+		wantProgCond              metav1.ConditionStatus
+		// wantMessage is a substring of the published message; empty means the
+		// capability message, which is the only other rejection cause here.
+		wantMessage string
 	}{
 		{
 			name:             "privileged port without cap rejected",
@@ -290,12 +303,48 @@ func TestCheckPort_BuildConditions(t *testing.T) {
 			wantAcceptedCond: metav1.ConditionTrue,
 			wantProgCond:     metav1.ConditionUnknown,
 		},
+		{
+			name:                      "metrics port rejected",
+			port:                      31060,
+			binder:                    caps.Static(1024, false),
+			portUnavailabilityReasons: management,
+			wantValid:                 false,
+			wantAccepted:              false,
+			wantAcceptedCond:          metav1.ConditionFalse,
+			wantProgCond:              metav1.ConditionFalse,
+			wantMessage:               "--controller-port",
+		},
+		{
+			// The capability is irrelevant: even a process allowed to bind
+			// everything cannot share a socket it already holds.
+			name:                      "reserved port rejected with CAP_NET_BIND_SERVICE",
+			port:                      1024,
+			binder:                    caps.Static(1024, true),
+			portUnavailabilityReasons: management,
+			wantValid:                 false,
+			wantAccepted:              false,
+			wantAcceptedCond:          metav1.ConditionFalse,
+			wantProgCond:              metav1.ConditionFalse,
+			wantMessage:               "--stats-port",
+		},
+		{
+			// A non-reserved port next to a reserved set is untouched: the
+			// reservation must not leak onto the rest of the listeners.
+			name:                      "non-reserved port still accepted",
+			port:                      8443,
+			binder:                    caps.Static(1024, false),
+			portUnavailabilityReasons: management,
+			wantValid:                 true,
+			wantAccepted:              true,
+			wantAcceptedCond:          metav1.ConditionTrue,
+			wantProgCond:              metav1.ConditionUnknown,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			l, gw := newListenerForPortTest(tc.port)
-			l.checkPort(tc.binder)
+			l.checkPort(tc.binder, tc.portUnavailabilityReasons)
 			l.BuildConditions(gw)
 
 			assert.Equal(t, tc.wantValid, l.Valid, "Valid")
@@ -310,7 +359,11 @@ func TestCheckPort_BuildConditions(t *testing.T) {
 				assert.Equal(t, tc.wantProgCond, prog.Status, "Programmed status")
 			}
 			if !tc.wantAccepted {
-				assert.Contains(t, acc.Message, "CAP_NET_BIND_SERVICE",
+				wantMessage := tc.wantMessage
+				if wantMessage == "" {
+					wantMessage = "CAP_NET_BIND_SERVICE"
+				}
+				assert.Contains(t, acc.Message, wantMessage,
 					"rejection message should explain the cause")
 			}
 		})
@@ -327,7 +380,7 @@ func TestCheckPort_SkipsWhenEarlierCheckFailed(t *testing.T) {
 		Conditions: conditions.NewListenerAcceptedUnsupportedProtocol("unsupported"),
 	}
 
-	l.checkPort(caps.Static(1024, false))
+	l.checkPort(caps.Static(1024, false), nil)
 
 	assert.Empty(t, l.CheckPort.Conditions, "checkPort should be a no-op when an earlier check already rejected the listener")
 }

@@ -47,6 +47,7 @@ Available options:
 | MapStorageType | `structureType`(storage.StructureType) |
 | MetricsConfig | `metricsConfig`(config.MetricsConfig) |
 | Namespaces | `namespaces`(*ast.ArrayType) |
+| PortUnavailabilityReasons | `reasons`(mgmtports.UnavailabilityReasons) |
 | RegexValidator | `validator`(maps.RegexValidator) |
 | RestConfig |  |
 | RuntimeUpdate | `timeout`(time.Duration) |
@@ -425,6 +426,22 @@ import (
 )
 
 controller, err := controller.New(opt.Namespaces(namespaces))
+```
+
+### PortUnavailabilityReasons
+
+PortUnavailabilityReasons passes, per port, the reason no listener can be served
+on it because the instance already uses that port for one of its management
+endpoints, so listener validation can refuse it.
+
+Example:
+```go
+import (
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate
+  github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options
+)
+
+controller, err := controller.New(opt.PortUnavailabilityReasons(reasons))
 ```
 
 ### RegexValidator

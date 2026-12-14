@@ -237,7 +237,7 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 
 	// Setup Gate lib configuration from HUG binary configuration
-	opts := start.SetupGateConfig(hugConfig)
+	opts, _ := start.SetupGateConfig(hugConfig)
 
 	skipNameValidation := true
 	mgr, err := ctrlruntime.NewManager(cfg, ctrlruntime.Options{

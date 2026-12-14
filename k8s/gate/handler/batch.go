@@ -30,6 +30,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/hugservice"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/metrics"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/mgmtports"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/status"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
@@ -66,6 +67,10 @@ type GateTreeConfig struct {
 	// RegexValidator checks a map_reg pattern against the dialect the HAProxy
 	// that will load the map compiles it with. nil keeps the Go-only checks.
 	RegexValidator maps.RegexValidator
+	// PortUnavailabilityReasons tells, per port, why no listener can be served on
+	// it because the instance already holds it: the controller metrics port and the
+	// HAProxy stats port.
+	PortUnavailabilityReasons mgmtports.UnavailabilityReasons
 	//  Namespace and name of the controller conf CRD
 	ControllerConfNsName types.NamespacedName
 	// ControllerName
@@ -143,8 +148,9 @@ func NewEventHandlerImpl(
 			Updated: make(map[string]certificate.CrtListData),
 			Deleted: make(map[string]certificate.CrtListData),
 		},
-		PortBinder:     caps.Detect(context.Background(), capsLogger),
-		ControllerName: gateTreeConfig.ControllerName,
+		PortBinder:                caps.Detect(context.Background(), capsLogger),
+		PortUnavailabilityReasons: gateTreeConfig.PortUnavailabilityReasons,
+		ControllerName:            gateTreeConfig.ControllerName,
 	}
 
 	treeBuilder := NewGateTreeBuilder(&controllerStore, gateTreeConfig)

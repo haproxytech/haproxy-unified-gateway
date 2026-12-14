@@ -155,6 +155,7 @@ func Add(
 		DisableIPv6:                cfg.HaproxyParams.DisableIPv6,
 		HugServiceLabelKey:         cfg.HugServiceLabelKey,
 		HugServiceLabelVal:         cfg.HugServiceLabelVal,
+		PortUnavailabilityReasons:  cfg.PortUnavailabilityReasons,
 	}
 	haproxyCfgMgrParams, err := haproxy.NewHaproxyConfMgrParams(extractGVK, cfg.HaproxyParams, certificateStorage, mapsStorage)
 	if err != nil {

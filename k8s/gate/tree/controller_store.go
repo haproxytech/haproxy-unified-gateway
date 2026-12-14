@@ -19,6 +19,7 @@ import (
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/caps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/mgmtports"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	utilsk8s "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils-k8s"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,6 +45,11 @@ type ControllerStore struct {
 	// PortBinder reports whether the controller process can bind to a given
 	// port — derived from CAP_NET_BIND_SERVICE and the netns sysctl.
 	PortBinder caps.PortBinder
+	// PortUnavailabilityReasons tells, per port, why no listener can be served on
+	// it because this instance already holds it: the controller metrics port and the
+	// HAProxy stats port. Not a capability question: the socket is held, so such a
+	// listener is refused whatever the process may bind.
+	PortUnavailabilityReasons mgmtports.UnavailabilityReasons
 	// mapPort2Listeners is a map for each port:
 	// that contains for each listener if it has a conflict or not
 	previousMapPort2Listeners map[gatewayv1.PortNumber]listenerConflict

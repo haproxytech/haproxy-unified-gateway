@@ -178,6 +178,15 @@ Namespaces:
     args:
         - name: namespaces
           type: '*ast.ArrayType'
+PortUnavailabilityReasons:
+    name: PortUnavailabilityReasons
+    comment: |
+        PortUnavailabilityReasons passes, per port, the reason no listener can be served
+        on it because the instance already uses that port for one of its management
+        endpoints, so listener validation can refuse it.
+    args:
+        - name: reasons
+          type: mgmtports.UnavailabilityReasons
 RegexValidator:
     name: RegexValidator
     comment: |

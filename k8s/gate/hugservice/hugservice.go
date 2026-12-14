@@ -110,7 +110,7 @@ func (r *ServiceReconciler) reconcileServicePorts(ctx context.Context, svc *core
 		return
 	}
 
-	r.logDroppedPorts(ctx, svc, desiredPorts)
+	r.logDroppedPorts(ctx, svc, desiredPorts, desiredVLPorts)
 
 	patch := client.MergeFrom(svc.DeepCopy())
 	svc.Spec.Ports = desiredPorts
@@ -135,10 +135,18 @@ func (r *ServiceReconciler) reconcileServicePorts(ctx context.Context, svc *core
 // reconcile. Helps users trace user-supplied nodePort/port values (e.g. from
 // Helm chart service.http/https) that disappear because no Gateway listener
 // uses that port number.
-func (r *ServiceReconciler) logDroppedPorts(ctx context.Context, svc *corev1.Service, desired []corev1.ServicePort) {
+//
+// It also reports the requested VirtualListener ports that buildDesiredPorts
+// refused to merge: they are absent from the Service for a reason (their number
+// is reserved), and nothing else would tell the operator why.
+func (r *ServiceReconciler) logDroppedPorts(ctx context.Context, svc *corev1.Service, desired, desiredVLPorts []corev1.ServicePort) {
 	keep := make(map[string]bool, len(desired))
+	reservedPortNumbers := make(map[int32]bool, len(desired))
 	for _, p := range desired {
 		keep[p.Name] = true
+		if reservedPortNames[p.Name] {
+			reservedPortNumbers[p.Port] = true
+		}
 	}
 	for _, p := range svc.Spec.Ports {
 		if keep[p.Name] {
@@ -153,27 +161,50 @@ func (r *ServiceReconciler) logDroppedPorts(ctx context.Context, svc *corev1.Ser
 			slog.Int("nodePort", int(p.NodePort)),
 		)
 	}
+	for _, p := range desiredVLPorts {
+		if !reservedPortNumbers[p.Port] {
+			continue
+		}
+		r.logger.LogAttrs(
+			ctx, slog.LevelWarn,
+			"Refusing to publish a Service port on a reserved port number",
+			slog.String("service", svc.Namespace+"/"+svc.Name),
+			slog.String("name", p.Name),
+			slog.Int("port", int(p.Port)),
+		)
+	}
 }
 
 // buildDesiredPorts merges the current Service ports with the desired set of
 // VirtualListener-derived ports (keeps reserved ports as-is, append the
 // VL ports, carrying over the NodePort assigned on the existing Service
 // whenever the port number matches - to keep it stable).
+//
+// A VirtualListener port that carries a reserved number is dropped: the port
+// list would hold that number twice, the apiserver rejects the whole patch, and
+// every other listener would stop being published with it. The listener itself
+// is already refused by the reserved-port check of the tree, so nothing is lost
+// here -- this only keeps one bad port from taking the rest of the list down.
 func buildDesiredPorts(existing, desiredVLPorts []corev1.ServicePort) []corev1.ServicePort {
 	existingNodePortByPort := make(map[int32]int32, len(existing))
 	var reservedPorts []corev1.ServicePort
+	reservedPortNumbers := make(map[int32]bool, len(reservedPortNames))
 	for _, p := range existing {
 		if p.NodePort != 0 {
 			existingNodePortByPort[p.Port] = p.NodePort
 		}
 		if reservedPortNames[p.Name] {
 			reservedPorts = append(reservedPorts, p)
+			reservedPortNumbers[p.Port] = true
 		}
 	}
 
 	merged := make([]corev1.ServicePort, 0, len(reservedPorts)+len(desiredVLPorts))
 	merged = append(merged, reservedPorts...)
 	for _, dp := range desiredVLPorts {
+		if reservedPortNumbers[dp.Port] {
+			continue
+		}
 		if dp.NodePort == 0 {
 			if np, ok := existingNodePortByPort[dp.Port]; ok {
 				dp.NodePort = np
