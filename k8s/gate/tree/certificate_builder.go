@@ -14,16 +14,15 @@
 package tree
 
 import (
-	"context"
-	"log/slog"
+	"bytes"
+	"maps"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	objtypes "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/object-types"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 	utilsk8s "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils-k8s"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -41,25 +40,8 @@ func NewCertificateBuilder(controllerStore *ControllerStore, certStorage storage
 	return &CertificateBuilderImpl{ControllerStore: controllerStore, certStorage: certStorage}
 }
 
-// --------------------
-// GateTree Updates
-// --------------------
-
-// --------------------
-
-// ComputeTreeUpdates only describes what changed. Writing the files and pushing
-// them to the runtime belongs to the applier: a Gate library embedded elsewhere
-// must not touch either.
+// ComputeTreeUpdates describes the desired files. Only the applier touches disk.
 func (b *CertificateBuilderImpl) ComputeTreeUpdates() {
-	b.computeCertificateDiffs()
-}
-
-func (*CertificateBuilderImpl) CleanTreeUpdates() {
-}
-
-// -----------------------------------------------
-
-func (b *CertificateBuilderImpl) computeCertificateDiffs() {
 	// Both origins a listener can have. A listener contributed by a ListenerSet is
 	// indexed under the ListenerSet's own kind -- GEP-1713 keeps the two grant scopes
 	// apart -- and it needs its certificate written exactly like a Gateway
@@ -69,133 +51,94 @@ func (b *CertificateBuilderImpl) computeCertificateDiffs() {
 		b.ControllerStore.ExtractGVK(objtypes.ObjectTypeGateway),
 		b.ControllerStore.ExtractGVK(objtypes.ObjectTypeListenerSet),
 	}
-	// Current secrets referenced by a Listener
-	currentSecretsReferenced := b.ControllerStore.ReferencedObjects.ReferencedSecrets.AllReferencedByAnyOf(listenerOriginKinds...)
-	// Previous secrets referenced by a Listener
-	previousSecretsReferenced := b.ControllerStore.ReferencedObjects.PreviousReferencedSecrets.AllReferencedByAnyOf(listenerOriginKinds...)
-
-	// Cert
-	// Handle the newly added referenced Secrets
-	// b.handleNewReferencedSecretsStorage(previousSecretsReferenced, currentSecretsReferenced)
-	b.handleNewReferencedSecretsStorage(previousSecretsReferenced, currentSecretsReferenced)
-	// Handle the Secrets that are de-referenced
-	b.handleDeReferencedSecretsStorage(previousSecretsReferenced, currentSecretsReferenced)
-	// Handle the Secrets that are still referenced, but migth have added : UPSERTED or DELETED
-	b.handleUpdatedSecretsStorage(previousSecretsReferenced, currentSecretsReferenced)
-
-	// crt-list
-	b.handleCrtList(currentSecretsReferenced)
+	current := b.ReferencedObjects.ReferencedSecrets.AllReferencedByAnyOf(listenerOriginKinds...)
+	previous := b.ReferencedObjects.PreviousReferencedSecrets.AllReferencedByAnyOf(listenerOriginKinds...)
+	changedPaths := b.diffReferencedSecrets(previous, current)
+	b.diffCrtLists(b.previousSecretsPerVirtualListener(), b.secretsPerVirtualListener(current), changedPaths)
 }
 
-// -----------
-// cert
+func (*CertificateBuilderImpl) CleanTreeUpdates() {}
 
-func (b *CertificateBuilderImpl) handleNewReferencedSecretsStorage(previousRefSecrets, newRefSecrets map[client.ObjectKey]map[listenerKey]struct{}) {
-	newlyReferenced := utils.SetDifference(newRefSecrets, previousRefSecrets)
-	// -----------
-	// Compute new CertificateData
-	for nsName := range newlyReferenced {
-		secret, ok := b.GateTree.Secrets[nsName]
-		if !ok {
-			b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "Cert [none-newref not found]", logging.LogAttrKey(nsName))
+// diffReferencedSecrets returns the Secrets whose set of PEM paths changed.
+// Renewing a pair in place changes the certificate but not its crt-list entry.
+func (b *CertificateBuilderImpl) diffReferencedSecrets(
+	previous, current map[client.ObjectKey]map[listenerKey]struct{},
+) map[client.ObjectKey]struct{} {
+	changedPaths := make(map[client.ObjectKey]struct{})
+	for key := range previous {
+		if _, stillReferenced := current[key]; stillReferenced {
 			continue
 		}
-		// In the same bach handling, the Gateway is updated with a new Secret, but the Secret is deleted
-		// Do not create it
-		if secret.TreeStatus.Status == store.StatusDeleted {
-			b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "Cert [none-newref deleted]", logging.LogAttrKey(nsName))
-			continue
+		// A Secret may have changed or been deleted in the same batch as
+		// its last reference. Remove the files of the pre-batch version.
+		old := b.currentSecret(key)
+		if update, ok := b.ClusterStore.Updates.Secrets[key]; ok {
+			old = update.OldObject
 		}
-
-		certData, err := b.certStorage.NewCertificateData(secret.K8sResource)
-		if err != nil {
-			continue
-		}
-		b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "Cert [create-newref]", logging.LogAttrKey(nsName))
-		b.ControllerStore.addCreatedCertificate(certData)
+		b.diffSecretFiles(old, nil)
 	}
-}
-
-func (b *CertificateBuilderImpl) handleDeReferencedSecretsStorage(previousRefSecrets, newRefSecrets map[client.ObjectKey]map[listenerKey]struct{}) {
-	deReferenced := utils.SetDifference(previousRefSecrets, newRefSecrets)
-	for nsName := range deReferenced {
-		certPath := b.certStorage.CertPath(nsName)
-		certData := certificate.NewCertificateData(certPath, nil)
-		b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "Cert [delete-unref]", logging.LogAttrKey(nsName))
-		b.ControllerStore.addDeletedCertificate(certData)
-	}
-}
-
-func (b *CertificateBuilderImpl) handleUpdatedSecretsStorage(previousRefSecrets, newRefSecrets map[client.ObjectKey]map[listenerKey]struct{}) {
-	secretsIntersection := utils.SetIntersection(previousRefSecrets, newRefSecrets)
-	for secretKey := range secretsIntersection {
-		// Is secret updated ?
-		secretUpdate, ok := b.ClusterStore.Updates.Secrets[secretKey]
-		if ok {
-			switch secretUpdate.Status {
-			case store.StatusUpserted:
-				certData, err := b.certStorage.NewCertificateData(secretUpdate.NewObject)
-				if err != nil {
-					continue
-				}
-				// Add the impacted Gateways
-				// Adding the impacted Frontends will be done in haproxycfg mgr
-				if secretUpdate.OldObject == nil {
-					// Secret CREATED
-					b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "Cert [create-sameref]", logging.LogAttrKey(secretKey))
-					b.ControllerStore.addCreatedCertificate(certData)
-					continue
-				}
-				// Secret UPDATED
-				b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "Cert [update-sameref]", logging.LogAttrKey(secretKey))
-				b.ControllerStore.addUpdatedCertificate(certData)
-
-			case store.StatusDeleted:
-				b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "Cert [delete-sameref]", logging.LogAttrKey(secretKey))
-				certPath := b.certStorage.CertPath(secretKey)
-				certData := certificate.NewCertificateData(certPath, nil)
-				b.ControllerStore.addDeletedCertificate(certData)
-			default:
-				b.Logger.LogAttrs(context.Background(), slog.LevelError, "handling secret [default]", logging.LogAttrKey(secretKey))
+	for key := range current {
+		var old *v1.Secret
+		if _, alreadyReferenced := previous[key]; alreadyReferenced {
+			update, changed := b.ClusterStore.Updates.Secrets[key]
+			if !changed {
+				continue
 			}
+			old = update.OldObject
+		}
+		if b.diffSecretFiles(old, b.currentSecret(key)) {
+			changedPaths[key] = struct{}{}
 		}
 	}
+	return changedPaths
 }
 
-// -----------
-// crt-list
-// previousRefSecrets and newRefSecrets are the list of secrets referenced by a Gateway listener,
-// They are a map[SecretKey]map[GatewayListenerKey]struct{}
-// For example:
-//
-//		newRefSecrets =
-//	     map[client.ObjectKey{
-//		  Namespace: "example", Name: "offload"}]   ===> SecretKey
-//		      map[listenerKey{GatewayKey: example/hug-gateway, ListenerName: https}]struct{}{}  ====> Set of listeners referencing this Secret
-//		}
-func (b *CertificateBuilderImpl) handleCrtList(newRefSecrets map[client.ObjectKey]map[listenerKey]struct{}) {
-	previousSecretsByGatewayListener := b.previousSecretsPerVirtualListener()
-	newSecretsByGatewayListener := b.secretsPerVirtualListener(newRefSecrets)
-
-	b.handleNewReferencedCrtList(previousSecretsByGatewayListener, newSecretsByGatewayListener)
-	b.handleDeReferencedCrtList(previousSecretsByGatewayListener, newSecretsByGatewayListener)
-	b.handleUpdatedCrtList(previousSecretsByGatewayListener, newSecretsByGatewayListener)
+func (b *CertificateBuilderImpl) currentSecret(key client.ObjectKey) *v1.Secret {
+	secret := b.GateTree.Secrets[key]
+	if secret == nil || secret.TreeStatus.Status == store.StatusDeleted {
+		return nil
+	}
+	return secret.K8sResource
 }
 
-// secretsPerVirtualListener returns for each virtualListener Name the list of secret Keys
-// Input: mapSecret2Listeners
-//
-//	is a map[SecretKey]map[GatewayListenerKey]struct{}
-//
-// For example:
-//
-//		newRefSecrets =
-//	     map[client.ObjectKey{
-//		  Namespace: "example", Name: "offload"}]   ===> SecretKey
-//		      map[listenerKey{GatewayKey: example/hug-gateway, ListenerName: https}]struct{}{}  ====> Set of listeners referencing this Secret
-//		}
-//
-// It returns a map[VirtualListenerName]map[SecretKey]struct{}
+func (b *CertificateBuilderImpl) secretFiles(secret *v1.Secret) []certificate.CertificateData {
+	if secret == nil {
+		return nil
+	}
+	files, err := b.certStorage.NewCertificateData(secret)
+	if err != nil {
+		// The listener check rejects an unusable Secret. It owns no files.
+		return nil
+	}
+	return files
+}
+
+// A single Secret update can add, renew and remove different bundle members.
+// Diff the files, not the Secret or the set of all possible suffixes.
+func (b *CertificateBuilderImpl) diffSecretFiles(old, current *v1.Secret) bool {
+	previous := make(map[string]certificate.CertificateData)
+	for _, cert := range b.secretFiles(old) {
+		previous[cert.MapKey()] = cert
+	}
+	pathsChanged := false
+	for _, cert := range b.secretFiles(current) {
+		key := cert.MapKey()
+		prior, exists := previous[key]
+		delete(previous, key)
+		switch {
+		case !exists:
+			b.addCreatedCertificate(cert)
+			pathsChanged = true
+		case !bytes.Equal(prior.Data, cert.Data):
+			b.addUpdatedCertificate(cert)
+		}
+	}
+	for _, cert := range previous {
+		b.addDeletedCertificate(certificate.NewCertificateData(cert.Path, nil))
+	}
+	return pathsChanged || len(previous) != 0
+}
+
 func (b *CertificateBuilderImpl) secretsPerVirtualListener(mapSecret2Listeners map[client.ObjectKey]map[listenerKey]struct{}) map[string]map[client.ObjectKey]struct{} {
 	secretsPerVirtualListener := make(map[string]map[client.ObjectKey]struct{})
 	for secretKey, listenerKeys := range mapSecret2Listeners {
@@ -221,7 +164,7 @@ func (b *CertificateBuilderImpl) secretsPerVirtualListener(mapSecret2Listeners m
 // The indirect path breaks when a gateway is deleted: gateway.reset() clears g.Listeners
 // before the certificate builder runs, so the tree no longer lists the listener and the
 // deleted gateway's secrets are silently dropped from the previous mapping. That causes
-// handleUpdatedCrtList to see no removed secrets and skip the crt-list update, leaving a
+// diffCrtLists to see no removed secrets and skip the crt-list update, leaving a
 // stale entry in the .list file that points to the already-deleted PEM.
 //
 // PreviousVirtualListeners holds *Listener values from the previous cycle. Those Listener
@@ -250,178 +193,46 @@ func (b *CertificateBuilderImpl) previousSecretsPerVirtualListener() map[string]
 	return result
 }
 
-// handleNewReferencedCrtList creates crt-list entries for newly referenced virtual listeners.
-// It compares the previous and new sets of secrets per virtual listener to identify which
-// virtual listeners have been newly referenced (present in new but not in previous).
-// For each newly referenced virtual listener, it filters the associated secrets to keep only
-// existing and non-deleted ones, then creates a new crt-list data entry and marks it as created
-// in the ControllerStore.
-//
-// Parameters:
-//   - previousSecretsPerVirtualListener: Map of virtual listener names to their referenced secrets in the previous state
-//   - newSecretsPerVirtualListener: Map of virtual listener names to their referenced secrets in the current state
-func (b *CertificateBuilderImpl) handleNewReferencedCrtList(previousSecretsPerVirtualListener, newSecretsPerVirtualListener map[string]map[client.ObjectKey]struct{}) {
-	newReferencedListeners := utils.SetDifference(newSecretsPerVirtualListener, previousSecretsPerVirtualListener)
-
-	for virtualListenerName := range newReferencedListeners {
-		// Secret Keys for this Gateway
-		secretKeys := newSecretsPerVirtualListener[virtualListenerName]
-
-		// Keep only existing secrets
-		filteredSecretKeys := b.keepOnlyExistingSecrets(virtualListenerName, secretKeys)
-
-		// Write the crt-list
-		crtListData := b.certStorage.NewCrtListData(virtualListenerName, filteredSecretKeys)
-		b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [create-newref]", logging.LogAttrVirtualListenerName(virtualListenerName))
-		b.ControllerStore.addCreatedCrtList(crtListData)
+// Rebuild a list only when its references or the files behind them change.
+// A list shared by several listeners must retain the unchanged Secrets too.
+func (b *CertificateBuilderImpl) diffCrtLists(
+	previous, current map[string]map[client.ObjectKey]struct{}, changedPaths map[client.ObjectKey]struct{},
+) {
+	for name := range previous {
+		if _, exists := current[name]; !exists {
+			b.addDeletedCrtList(b.certStorage.NewCrtListData(name, nil))
+		}
 	}
-}
-
-// handleDeReferencedCrtList deletes crt-list entries for virtual listeners that are no longer referenced.
-// It compares the previous and new sets of secrets per virtual listener to identify which
-// virtual listeners have been de-referenced (present in previous but not in new).
-// For each de-referenced virtual listener, it creates a crt-list data entry with nil secrets
-// and marks it as deleted in the ControllerStore, signaling that the crt-list should be removed
-// from HAProxy configuration.
-//
-// Parameters:
-//   - previousSecretsByVirtualListener: Map of virtual listener names to their referenced secrets in the previous state
-//   - newSecretsByVirtualListener: Map of virtual listener names to their referenced secrets in the current state
-func (b *CertificateBuilderImpl) handleDeReferencedCrtList(previousSecretsByVirtualListener, newSecretsByVirtualListener map[string]map[client.ObjectKey]struct{}) {
-	deReferencedListeners := utils.SetDifference(previousSecretsByVirtualListener, newSecretsByVirtualListener)
-	for virtualListenerName := range deReferencedListeners {
-		crtListData := b.certStorage.NewCrtListData(virtualListenerName, nil)
-		b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [delete-unref]", logging.LogAttrVirtualListenerName(virtualListenerName))
-		b.addDeletedCrtList(crtListData)
-	}
-}
-
-func (b *CertificateBuilderImpl) keepOnlyExistingSecrets(virtualListenerName string, secretKeys map[client.ObjectKey]struct{}) map[client.ObjectKey]struct{} {
-	res := make(map[client.ObjectKey]struct{})
-
-	// Keep only existing secrets
-	for secretKey := range secretKeys {
-		if _, ok := b.GateTree.Secrets[secretKey]; !ok {
-			b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [discard][non-existing]", logging.LogAttrVirtualListenerName(virtualListenerName),
-				slog.String("secretKey", secretKey.String()))
-			delete(secretKeys, secretKey)
+	for name, keys := range current {
+		oldKeys, existed := previous[name]
+		if existed && maps.Equal(oldKeys, keys) && !hasChangedPaths(keys, changedPaths) {
 			continue
 		}
-		if b.GateTree.Secrets[secretKey].TreeStatus.Status == store.StatusDeleted {
-			b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [discard][deleted]", logging.LogAttrVirtualListenerName(virtualListenerName),
-				slog.String("secretKey", secretKey.String()))
-			delete(secretKeys, secretKey)
-			continue
+		secrets := make(map[client.ObjectKey]*v1.Secret, len(keys))
+		for key := range keys {
+			if secret := b.currentSecret(key); secret != nil {
+				secrets[key] = secret
+			}
 		}
-		res[secretKey] = struct{}{}
-		// b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [content][keep]", logging.LogAttrKey(listenerKey),
-		// 	slog.String("secretKey", secretKey.String()))
+		list := b.certStorage.NewCrtListData(name, secrets)
+		switch {
+		case len(list.Content) == 0:
+			if existed {
+				b.addDeletedCrtList(list)
+			}
+		case existed:
+			b.addUpdatedCrtList(list)
+		default:
+			b.addCreatedCrtList(list)
+		}
 	}
-	return res
 }
 
-// handleUpdatedCrtList updates crt-list entries for virtual listeners whose secret references have changed.
-// It processes virtual listeners that were referencing secrets before and still are, but where the set
-// of referenced secrets or their statuses have changed. The function determines whether a crt-list needs
-// to be updated by tracking:
-//   - Newly added secret references (filtered to keep only existing secrets)
-//   - Secret references that were removed
-//   - Unchanged secret references that have been created, updated, or deleted
-//
-// For each virtual listener with changes, it rebuilds the crt-list by:
-//  1. Adding new secret references (if the secrets exist)
-//  2. Adding unchanged secret references, including newly created or updated secrets
-//  3. Excluding deleted secrets from unchanged references
-//  4. Detecting removed secret references
-//
-// If the crt-list was updated and still has secrets, it's marked as updated in the ControllerStore.
-// If the crt-list was updated but has no remaining secrets, it's marked as deleted.
-//
-// Note: Changes to secret content (certificate data) don't trigger crt-list updates, as that
-// information is stored in Cert objects, not crt-lists. Only the list of secrets itself matters.
-//
-// Parameters:
-//   - previousSecretsByVirtualListener: Map of virtual listener names to their referenced secrets in the previous state
-//   - newSecretsByVirtualListener: Map of virtual listener names to their referenced secrets in the current state
-func (b *CertificateBuilderImpl) handleUpdatedCrtList(previousSecretsByVirtualListener, newSecretsByVirtualListener map[string]map[client.ObjectKey]struct{}) {
-	// Gateway listeners that were referencing secrets and still are...
-	// But Secrets might have been created or deleted
-	// Secret content change is ok, it's stored in Cert, not in crt-list
-	listenersIntersection := utils.SetIntersection(previousSecretsByVirtualListener, newSecretsByVirtualListener)
-
-	// Computing which one have an updated crt-list content (= list of secrets modified)
-	for virtualListenerName := range listenersIntersection {
-		previousSecretRefKeys := previousSecretsByVirtualListener[virtualListenerName]
-		newSecretRefKeys := newSecretsByVirtualListener[virtualListenerName]
-
-		// Added/Removed/Unchanged
-		addedSecretRefsForListener := utils.SetDifference(newSecretRefKeys, previousSecretRefKeys)
-		unchangedSecretRefsForListener := utils.SetIntersection(newSecretRefKeys, previousSecretRefKeys)
-		removedSecretRefsForListener := utils.SetDifference(previousSecretRefKeys, newSecretRefKeys)
-
-		// Build the list of crt-list
-		crtlistUpdated := false
-
-		// 1- Add the new cert if exisiting....
-		secretKeys := make(map[client.ObjectKey]struct{})
-		for secretKey := range addedSecretRefsForListener {
-			b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [content][add-newref]", logging.LogAttrVirtualListenerName(virtualListenerName),
-				slog.String("secretKey", secretKey.String()))
-			secretKeys[secretKey] = struct{}{}
-		}
-		secretKeys = b.keepOnlyExistingSecrets(virtualListenerName, secretKeys)
-		if len(secretKeys) != 0 {
-			b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [updated][new entries]", logging.LogAttrVirtualListenerName(virtualListenerName))
-			crtlistUpdated = true
-		}
-
-		// Also check if there are any newly created Secrets
-		for secretKey := range unchangedSecretRefsForListener {
-			treeSecret, ok := b.GateTree.Secrets[secretKey]
-			if !ok {
-				b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [content][skip-notfound]", logging.LogAttrVirtualListenerName(virtualListenerName),
-					slog.String("secretKey", secretKey.String()))
-				continue
-			}
-			if treeSecret.TreeStatus.Status == store.StatusUpserted {
-				if treeSecret.TreeStatus.OldTreeResource == nil {
-					b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [content][add-new]", logging.LogAttrVirtualListenerName(virtualListenerName),
-						slog.String("secretKey", secretKey.String()))
-					secretKeys[secretKey] = struct{}{}
-					crtlistUpdated = true
-					continue
-				}
-				b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [content][add-updated]", logging.LogAttrVirtualListenerName(virtualListenerName),
-					slog.String("secretKey", secretKey.String()))
-				crtlistUpdated = true
-				secretKeys[secretKey] = struct{}{}
-			}
-			if treeSecret.TreeStatus.Status == store.StatusDeleted {
-				b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [content][discard-deleted]", logging.LogAttrVirtualListenerName(virtualListenerName),
-					slog.String("secretKey", secretKey.String()))
-				crtlistUpdated = true
-				continue
-			}
-			b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [content][add-unchanged]", logging.LogAttrVirtualListenerName(virtualListenerName),
-				slog.String("secretKey", secretKey.String()))
-			secretKeys[secretKey] = struct{}{}
-		}
-
-		// Now check removed ones
-		if len(removedSecretRefsForListener) != 0 {
-			crtlistUpdated = true
-		}
-
-		if crtlistUpdated {
-			if len(secretKeys) != 0 {
-				crtListData := b.certStorage.NewCrtListData(virtualListenerName, secretKeys)
-				b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [update-content]", logging.LogAttrVirtualListenerName(virtualListenerName))
-				b.ControllerStore.addUpdatedCrtList(crtListData)
-			} else {
-				crtListData := b.certStorage.NewCrtListData(virtualListenerName, nil)
-				b.Logger.LogAttrs(context.Background(), slog.LevelDebug, "crt-list [delete-empty]", logging.LogAttrVirtualListenerName(virtualListenerName))
-				b.ControllerStore.addDeletedCrtList(crtListData)
-			}
+func hasChangedPaths(keys, changedPaths map[client.ObjectKey]struct{}) bool {
+	for key := range keys {
+		if _, changed := changedPaths[key]; changed {
+			return true
 		}
 	}
+	return false
 }

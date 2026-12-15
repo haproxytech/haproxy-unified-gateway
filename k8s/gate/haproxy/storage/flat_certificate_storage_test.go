@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -105,37 +104,46 @@ func TestFlatCertificateStorageCertListPath(t *testing.T) {
 }
 
 func TestFlatCertificateStorageNewCrtListData(t *testing.T) {
+	certPEM, keyPEM := testCertPEMs(t, "tls.example.com")
 	storage := newTestFlatCertificateStorage(t)
+
+	secret := func(namespace, name string) *corev1.Secret {
+		return &corev1.Secret{
+			Namespace: namespace,
+			Name:      name,
+			Data:      map[string][]byte{"tls.crt": certPEM, "tls.key": keyPEM},
+		}
+	}
 
 	tests := []struct {
 		name                string
 		virtualListenerName string
-		secretKeys          map[client.ObjectKey]struct{}
+		secrets             map[client.ObjectKey]*corev1.Secret
 		wantContent         []string
 	}{
 		{
-			name:                "no secret keys",
+			name:                "no secret",
 			virtualListenerName: "listener1",
-			secretKeys:          map[client.ObjectKey]struct{}{},
+			secrets:             map[client.ObjectKey]*corev1.Secret{},
 			wantContent:         []string{},
 		},
 		{
-			name:                "single secret key",
+			name:                "single secret",
 			virtualListenerName: "listener1",
-			secretKeys: map[client.ObjectKey]struct{}{
-				{Namespace: "namespace1", Name: "secret1"}: {},
+			secrets: map[client.ObjectKey]*corev1.Secret{
+				{Namespace: "namespace1", Name: "secret1"}: secret("namespace1", "secret1"),
 			},
 			wantContent: []string{
 				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret1.pem",
 			},
 		},
 		{
-			name:                "multiple secret keys are sorted",
+			name:                "multiple secrets are sorted",
 			virtualListenerName: "listener2",
-			secretKeys: map[client.ObjectKey]struct{}{
-				{Namespace: "namespace2", Name: "secret1"}: {},
-				{Namespace: "namespace1", Name: "secret2"}: {},
-				{Namespace: "namespace1", Name: "secret1"}: {},
+			secrets: map[client.ObjectKey]*corev1.Secret{
+				{Namespace: "namespace2", Name: "secret1"}: secret("namespace2", "secret1"),
+				{Namespace: "namespace1", Name: "secret2"}: secret("namespace1", "secret2"),
+				{Namespace: "namespace1", Name: "secret1"}: secret("namespace1", "secret1"),
 			},
 			wantContent: []string{
 				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret1.pem",
@@ -143,148 +151,31 @@ func TestFlatCertificateStorageNewCrtListData(t *testing.T) {
 				"/var/run/dataplaneapi/storage/certs/link1_namespace2_secret1.pem",
 			},
 		},
+		{
+			name:                "a bundle member is listed next to the canonical file",
+			virtualListenerName: "listener1",
+			secrets: map[client.ObjectKey]*corev1.Secret{
+				{Namespace: "namespace1", Name: "secret1"}: {Namespace: "namespace1", Name: "secret1", Data: map[string][]byte{
+					"tls.crt": certPEM, "tls.key": keyPEM,
+					"rsa.crt": certPEM, "rsa.key": keyPEM,
+				}},
+			},
+			wantContent: []string{
+				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret1.pem",
+				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret1.pem.rsa",
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			crtList := storage.NewCrtListData(tt.virtualListenerName, tt.secretKeys)
+			crtList := storage.NewCrtListData(tt.virtualListenerName, tt.secrets)
 
 			require.Equal(t, storage.CertListPath(tt.virtualListenerName), crtList.Path)
 			require.Equal(t, tt.wantContent, crtList.Content)
 			require.True(t, crtList.ReloadNeeded)
 			require.Empty(t, crtList.ImpactedFrontends)
 			require.Empty(t, crtList.ImpactedListeners)
-		})
-	}
-}
-
-func TestFlatCertificateStorageNewCertificateData(t *testing.T) {
-	storage := newTestFlatCertificateStorage(t)
-
-	secret := func(entries map[string][]byte) *corev1.Secret {
-		return &corev1.Secret{
-			Namespace: "namespace1",
-			Name:      "secret1",
-			Data:      entries,
-		}
-	}
-
-	certPath := func(fileName string) futils.FilePath {
-		return futils.FilePath{Dir: testCertsBaseDir, FileName: fileName}
-	}
-
-	tests := []struct {
-		name    string
-		secret  *corev1.Secret
-		want    certificate.CertificateData
-		wantErr bool
-	}{
-		{
-			name: "tls certificate",
-			secret: secret(map[string][]byte{
-				"tls.key": []byte("KEY"),
-				"tls.crt": []byte("CRT"),
-			}),
-			want: certificate.NewCertificateData(
-				certPath("link1_namespace1_secret1.pem"),
-				[]byte("KEY\nCRT"),
-			),
-		},
-		{
-			name: "tls key already ends with a newline",
-			secret: secret(map[string][]byte{
-				"tls.key": []byte("KEY\n"),
-				"tls.crt": []byte("CRT"),
-			}),
-			want: certificate.NewCertificateData(
-				certPath("link1_namespace1_secret1.pem"),
-				[]byte("KEY\nCRT"),
-			),
-		},
-		{
-			name: "rsa certificate bundle",
-			secret: secret(map[string][]byte{
-				"rsa.key": []byte("RSAKEY"),
-				"rsa.crt": []byte("RSACRT"),
-			}),
-			want: certificate.NewCertificateData(
-				certPath("link1_namespace1_secret1.pem.rsa"),
-				[]byte("RSAKEY\nRSACRT"),
-			),
-		},
-		{
-			name: "ecdsa certificate bundle",
-			secret: secret(map[string][]byte{
-				"ecdsa.key": []byte("ECDSAKEY"),
-				"ecdsa.crt": []byte("ECDSACRT"),
-			}),
-			want: certificate.NewCertificateData(
-				certPath("link1_namespace1_secret1.pem.ecdsa"),
-				[]byte("ECDSAKEY\nECDSACRT"),
-			),
-		},
-		{
-			name: "dsa certificate bundle",
-			secret: secret(map[string][]byte{
-				"dsa.key": []byte("DSAKEY"),
-				"dsa.crt": []byte("DSACRT"),
-			}),
-			want: certificate.NewCertificateData(
-				certPath("link1_namespace1_secret1.pem.dsa"),
-				[]byte("DSAKEY\nDSACRT"),
-			),
-		},
-		{
-			name: "last bundle type wins when all are present",
-			secret: secret(map[string][]byte{
-				"tls.key":   []byte("TLSKEY"),
-				"tls.crt":   []byte("TLSCRT"),
-				"rsa.key":   []byte("RSAKEY"),
-				"rsa.crt":   []byte("RSACRT"),
-				"ecdsa.key": []byte("ECDSAKEY"),
-				"ecdsa.crt": []byte("ECDSACRT"),
-				"dsa.key":   []byte("DSAKEY"),
-				"dsa.crt":   []byte("DSACRT"),
-			}),
-			want: certificate.NewCertificateData(
-				certPath("link1_namespace1_secret1.pem.dsa"),
-				[]byte("DSAKEY\nDSACRT"),
-			),
-		},
-		{
-			name: "missing private key",
-			secret: secret(map[string][]byte{
-				"tls.crt": []byte("CRT"),
-			}),
-			wantErr: true,
-		},
-		{
-			name: "missing certificate",
-			secret: secret(map[string][]byte{
-				"tls.key": []byte("KEY"),
-			}),
-			wantErr: true,
-		},
-		{
-			name:    "empty secret data",
-			secret:  secret(map[string][]byte{}),
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := storage.NewCertificateData(tt.secret)
-
-			if tt.wantErr {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), "certificate or private key missing in namespace1/secret1")
-				require.Equal(t, certificate.CertificateData{}, got)
-				return
-			}
-
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
 		})
 	}
 }

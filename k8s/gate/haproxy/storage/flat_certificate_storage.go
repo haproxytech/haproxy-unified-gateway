@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
@@ -60,14 +59,8 @@ func (f *FlatCertificateStorage) DeleteCrtListFromDisk(_ certificate.CrtListData
 	panic("DeleteCrtListFromDisk is not supported for this storage type")
 }
 
-func (f *FlatCertificateStorage) NewCrtListData(virtualListenerName string, secretKeys map[client.ObjectKey]struct{}) certificate.CrtListData {
-	certFullPaths := make([]string, 0, len(secretKeys))
-	for secretKey := range secretKeys {
-		certFullPaths = append(certFullPaths, f.CertPath(secretKey).FullPath())
-	}
-	slices.Sort(certFullPaths)
-	crtListPath := f.CertListPath(virtualListenerName)
-	return certificate.NewCrtListData(crtListPath, certFullPaths)
+func (f *FlatCertificateStorage) NewCrtListData(virtualListenerName string, secrets map[client.ObjectKey]*v1.Secret) certificate.CrtListData {
+	return newCrtListData(f, f.logger, virtualListenerName, secrets)
 }
 
 //revive:disable:unused-receiver
@@ -84,33 +77,16 @@ func (f *FlatCertificateStorage) CertPath(secretKey client.ObjectKey) futils.Fil
 	}
 }
 
-func (f *FlatCertificateStorage) NewCertificateData(secret *v1.Secret) (certificate.CertificateData, error) {
-	var pemOk bool
-	var certData certificate.CertificateData
-
+func (f *FlatCertificateStorage) NewCertificateData(secret *v1.Secret) ([]certificate.CertificateData, error) {
 	secretNsName := types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace}
-	for _, k := range []string{"tls", "rsa", "ecdsa", "dsa"} {
-		keyValue, keyOk := secret.Data[k+".key"]
-		crtValue, crtOk := secret.Data[k+".crt"]
-		if keyOk && crtOk {
-			pemOk = true
-			certFilePath := f.CertPath(secretNsName)
-			if k != "tls" {
-				// HAProxy "cert bundle"
-				certFilePath.FileName = fmt.Sprintf("%s.%s", certFilePath.FileName, k)
-			}
-			content := certContent(keyValue, crtValue)
-			certData = certificate.NewCertificateData(certFilePath, content)
-		}
-	}
-	if !pemOk {
-		err := fmt.Errorf("certificate or private key missing in %s", secretNsName)
+	certData, err := newCertificateData(f.logger, f.CertPath(secretNsName), secret)
+	if err != nil {
 		f.logger.LogAttrs(
 			context.Background(), slog.LevelError, "Certificate [new]",
 			logging.LogAttrKey(secretNsName),
 			logging.LogAttrError(err),
 		)
-		return certData, err
+		return nil, err
 	}
 	return certData, nil
 }
