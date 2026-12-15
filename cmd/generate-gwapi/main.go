@@ -329,7 +329,9 @@ tests-shared-GW-API-{{.CI}}:
   before_script:
     - export PATH=$PATH:/root/go/bin
   script:
-    - GWAPI_VERSION={{.Short}} task test PKG=./test/integration/shared SEQUENTIAL=true
+    # One package: tests already run sequentially, and SEQUENTIAL would pass
+    # -p 1, serializing the whole dependency build as well.
+    - GWAPI_VERSION={{.Short}} task test PKG=./test/integration/shared PARALLEL=8
   artifacts:
     when: always
     paths:
