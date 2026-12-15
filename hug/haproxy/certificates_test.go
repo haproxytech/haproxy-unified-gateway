@@ -15,10 +15,14 @@
 package haproxy
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/api"
@@ -70,11 +74,20 @@ type certOrderClient struct {
 	api.HAProxyClient
 	storage       *certOrderStorage
 	commitErr     error
+	starts        int
 	wroteAtCommit bool
 }
 
-func (*certOrderClient) APIStartTransaction() error { return nil }
-func (*certOrderClient) APIDisposeTransaction()     {}
+func (c *certOrderClient) APIStartTransaction() error {
+	c.starts++
+	return nil
+}
+
+func (*certOrderClient) DefaultsSectionGet(string) (*models.Defaults, error) {
+	return &models.Defaults{}, nil
+}
+
+func (*certOrderClient) APIDisposeTransaction() {}
 
 func (c *certOrderClient) APIFinalCommitTransaction() error {
 	c.wroteAtCommit = c.storage.wrote
@@ -122,8 +135,155 @@ func TestCertificateWriteFailureKeepsTheSetPending(t *testing.T) {
 	changes.Created.Certs["cert.pem"] = certificate.NewCertificateData(
 		fileutils.FilePath{Dir: "/certs", FileName: "cert.pem"}, []byte("pem"))
 
-	require.Error(t, manager.applyCfgUpdates(changes))
+	changes.Created.CrtLists["list"] = certificate.NewCrtListData(
+		fileutils.FilePath{Dir: "/certs", FileName: "list"}, []string{"/certs/cert.pem"})
+	require.ErrorContains(t, manager.applyCfgUpdates(changes), "disk full")
+	require.Zero(t, certStorage.crtListOps)
+	require.Zero(t, client.starts)
 	require.False(t, client.wroteAtCommit, "the commit must not run without the file")
+}
+
+// A correction can cancel a failed creation before its first commit. No
+// separate idle retry should recreate the files once the diff is empty.
+func TestFailedCertificateCreationCancelledBeforeRetry(t *testing.T) {
+	files := &certOrderStorage{writeErr: errors.New("write failed")}
+	manager, client := newCertTestManager(t, files)
+	create := certOnlyDiffs()
+	cert := certificate.NewCertificateData(fileutils.FilePath{Dir: t.TempDir(), FileName: "site.pem"}, []byte("pem"))
+	list := certificate.NewCrtListData(fileutils.FilePath{Dir: cert.Path.Dir, FileName: "site.list"}, []string{cert.Path.FullPath()})
+	create.Created.Certs[cert.MapKey()] = cert
+	create.Created.CrtLists[list.MapKey()] = list
+	require.Error(t, manager.applyCfgUpdates(create))
+
+	remove := certOnlyDiffs()
+	remove.Deleted.Certs[cert.MapKey()] = certificate.NewCertificateData(cert.Path, nil)
+	remove.Deleted.CrtLists[list.MapKey()] = certificate.NewCrtListData(list.Path, nil)
+	retry := merge(create, remove, newAppliedSections(structured.NewStructuredConf()))
+	require.True(t, retry.IsConfigEmpty())
+	files.writeErr = nil
+	require.NoError(t, manager.applyCfgUpdates(retry))
+	require.False(t, files.wrote)
+	require.Zero(t, files.crtListOps)
+	require.Zero(t, client.starts)
+}
+
+// Use the real file storage for both publication and post-commit cleanup.
+type failingCertStorage struct {
+	storage.CertificateMaintenance
+	failOnce string
+}
+
+func (s *failingCertStorage) WriteOnDisk(cert certificate.CertificateData) error {
+	if cert.MapKey() == s.failOnce {
+		s.failOnce = ""
+		return errors.New("simulated write error")
+	}
+	return s.CertificateMaintenance.WriteOnDisk(cert)
+}
+
+func TestFailedCertificateReplacementKeepsLastListAndFiles(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no replacement available", true: "partial replacement"}[partial], func(t *testing.T) {
+			checkFailedReplacement(t, partial)
+		})
+	}
+}
+
+func checkFailedReplacement(t *testing.T, partial bool) {
+	t.Helper()
+	manager, client := newCertTestManager(t, &certOrderStorage{})
+	manager.params.RuntimeUpdateHaproxy = true
+	runtime := newFakeCertRuntime()
+	manager.certRuntime = runtime
+	dir := t.TempDir()
+	files, err := storage.NewDefaultCertificateStorage(filepath.Join(dir, "certs"), filepath.Join(dir, "lists"), manager.logger, "test")
+	require.NoError(t, err)
+	cert := func(name string) certificate.CertificateData {
+		return certificate.NewCertificateData(fileutils.FilePath{Dir: filepath.Join(dir, "certs", "ns", "te"), FileName: name}, []byte(name))
+	}
+	a, b, c := cert("a.pem"), cert("b.pem"), cert("c.pem")
+	list := certificate.NewCrtListData(files.CertListPath("shared"), []string{a.Path.FullPath()})
+	require.NoError(t, files.WriteOnDisk(a))
+	require.NoError(t, files.WriteCrtListOnDisk(list))
+	runtime.crtLists[list.Path.FullPath()] = list.Content
+	runtime.certs[a.Path.FullPath()] = string(a.Data)
+	manager.certStorage = &failingCertStorage{CertificateMaintenance: files, failOnce: b.MapKey()}
+
+	d := certOnlyDiffs()
+	d.Created.Certs[b.MapKey()] = b
+	want := []string{b.Path.FullPath()}
+	if partial {
+		d.Created.Certs[c.MapKey()] = c
+		want = append(want, c.Path.FullPath())
+	}
+	d.Deleted.Certs[a.MapKey()] = a
+	d.Updated.CrtLists[list.MapKey()] = certificate.NewCrtListData(list.Path, want)
+	require.ErrorContains(t, manager.applyCfgUpdates(d), "simulated write error")
+	require.Zero(t, client.starts)
+	if partial {
+		require.FileExists(t, c.Path.FullPath(), "the attempt still tries all PEM writes")
+	}
+	require.FileExists(t, a.Path.FullPath())
+	entries, err := list.Path.ReadLines()
+	require.NoError(t, err)
+	require.Equal(t, list.Content, entries)
+	require.Equal(t, entries, runtime.crtLists[list.Path.FullPath()])
+	require.NotContains(t, runtime.certs, b.Path.FullPath())
+
+	require.NoError(t, manager.applyCfgUpdates(d))
+	require.Equal(t, 1, client.starts)
+	require.NoFileExists(t, a.Path.FullPath())
+	require.NotContains(t, runtime.certs, a.Path.FullPath())
+	entries, err = list.Path.ReadLines()
+	require.NoError(t, err)
+	require.Equal(t, want, entries)
+	require.ElementsMatch(t, entries, runtime.crtLists[list.Path.FullPath()])
+}
+
+// A renewal does not change the list. The queue must retry the PEM itself
+// and deliver it to the runtime even without another Kubernetes event.
+func TestApplyLoopRetriesCertificateRenewal(t *testing.T) {
+	manager, client := newCertTestManager(t, &certOrderStorage{})
+	manager.params.RuntimeUpdateHaproxy = true
+	runtime := newFakeCertRuntime()
+	manager.certRuntime = runtime
+	dir := t.TempDir()
+	files, err := storage.NewDefaultCertificateStorage(filepath.Join(dir, "certs"), filepath.Join(dir, "lists"), manager.logger, "test")
+	require.NoError(t, err)
+	path := fileutils.FilePath{Dir: filepath.Join(dir, "certs", "ns", "te"), FileName: "cert.pem"}
+	require.NoError(t, files.WriteOnDisk(certificate.NewCertificateData(path, []byte("old"))))
+	cert := certificate.NewCertificateData(path, []byte("renewed"))
+	runtime.certs[path.FullPath()] = "old"
+	manager.certStorage = &failingCertStorage{CertificateMaintenance: files, failOnce: cert.MapKey()}
+	d := certOnlyDiffs()
+	d.Updated.Certs[cert.MapKey()] = cert
+	results := make(chan error, 4)
+	loop := newApplyLoop(newAppliedSections(d.Updated), func(_ context.Context, set diffs.HaproxyConfDiffs) error {
+		return manager.applyCfgUpdates(set)
+	}, func(_ diffs.HaproxyConfDiffs, err error) { results <- err }, time.Now)
+	loop.retryDelay = func(int) time.Duration { return time.Millisecond }
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	go loop.run(ctx)
+	loop.enqueue(d)
+	for attempt := range 2 {
+		select {
+		case err := <-results:
+			if attempt == 0 {
+				require.ErrorContains(t, err, "simulated write error")
+			} else {
+				require.NoError(t, err)
+			}
+		case <-ctx.Done():
+			t.Fatal("missing certificate apply result")
+		}
+	}
+	require.NoError(t, loop.waitForIdle(ctx))
+	require.Equal(t, 1, client.starts)
+	content, err := os.ReadFile(path.FullPath())
+	require.NoError(t, err)
+	require.Equal(t, "renewed", string(content))
+	require.Equal(t, string(content), runtime.certs[path.FullPath()])
 }
 
 // A crt-list cannot be created or deleted through the runtime socket: the

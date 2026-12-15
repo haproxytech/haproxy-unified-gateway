@@ -65,8 +65,8 @@ func (readOnlyCertificateStorage) CertPath(client.ObjectKey) futils.FilePath {
 	return futils.FilePath{}
 }
 
-func (readOnlyCertificateStorage) NewCertificateData(*v1.Secret) (certificate.CertificateData, error) {
-	return certificate.CertificateData{}, nil
+func (readOnlyCertificateStorage) NewCertificateData(*v1.Secret) ([]certificate.CertificateData, error) {
+	return nil, nil
 }
 
 func (readOnlyCertificateStorage) CertListPath(string) futils.FilePath {
@@ -74,7 +74,7 @@ func (readOnlyCertificateStorage) CertListPath(string) futils.FilePath {
 }
 
 func (readOnlyCertificateStorage) NewCrtListData(
-	string, map[client.ObjectKey]struct{},
+	string, map[client.ObjectKey]*v1.Secret,
 ) certificate.CrtListData {
 	return certificate.CrtListData{}
 }

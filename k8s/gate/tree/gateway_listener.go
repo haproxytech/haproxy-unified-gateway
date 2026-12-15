@@ -14,10 +14,8 @@
 package tree
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,6 +23,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/caps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/mgmtports"
 	objtypes "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/object-types"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/protocols"
@@ -541,17 +540,12 @@ func (l *Listener) checkCertificateRefs(gateSecrets map[types.NamespacedName]*Se
 
 // tlsSecretProblem tells why a Secret cannot serve as a certificate. It
 // returns "" for a usable one.
+//
+// Use the same validation as the PEM and crt-list builders. A broken
+// optional member is omitted without rejecting a usable canonical pair.
 func tlsSecretProblem(secret *v1.Secret) string {
-	certPEM := secret.Data[v1.TLSCertKey]
-	keyPEM := secret.Data[v1.TLSPrivateKeyKey]
-	if bytes.Equal(certPEM, keyPEM) {
-		return "certificate and key are identical"
-	}
-	if block, _ := pem.Decode(certPEM); block == nil {
-		return "certificate contains an invalid PEM"
-	}
-	if block, _ := pem.Decode(keyPEM); block == nil {
-		return "key contains an invalid PEM"
+	if _, err := certificate.SecretCertPairs(secret); err != nil {
+		return err.Error()
 	}
 	return ""
 }

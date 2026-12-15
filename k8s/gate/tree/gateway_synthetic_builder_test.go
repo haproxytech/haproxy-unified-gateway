@@ -14,9 +14,18 @@
 package tree
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
 	"log/slog"
+	"math/big"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	v1 "k8s.io/api/core/v1"
@@ -28,10 +37,57 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 )
 
-const (
-	testCertPEM = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
-	testKeyPEM  = "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n"
+// testTLSMaterial returns a self-signed certificate with its private key, and a
+// second, unrelated private key. A Secret is only usable when its pair forms a
+// valid certificate, so the precheck cannot be exercised with placeholder bytes.
+var (
+	testTLSMaterialOnce sync.Once
+	testTLSCertPEM      string
+	testTLSKeyPEM       string
+	testTLSOtherKeyPEM  string
 )
+
+func testTLSMaterial(t *testing.T) (certPEM, keyPEM, otherKeyPEM string) {
+	t.Helper()
+
+	testTLSMaterialOnce.Do(func() {
+		var err error
+		testTLSCertPEM, testTLSKeyPEM, err = newTestKeyPairPEM("tls.example.com")
+		if err != nil {
+			t.Fatalf("building the test certificate: %v", err)
+		}
+		_, testTLSOtherKeyPEM, err = newTestKeyPairPEM("other.example.com")
+		if err != nil {
+			t.Fatalf("building the second test key: %v", err)
+		}
+	})
+	return testTLSCertPEM, testTLSKeyPEM, testTLSOtherKeyPEM
+}
+
+func newTestKeyPairPEM(commonName string) (certPEM, keyPEM string, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", "", err
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: commonName},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return "", "", err
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return "", "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})), nil
+}
 
 func tlsSecret(namespace, name, cert, key string) *v1.Secret {
 	return &v1.Secret{
@@ -67,6 +123,7 @@ func TestIngressTLSCertificateRefs(t *testing.T) {
 		return ing
 	}
 
+	certPEM, keyPEM, otherKeyPEM := testTLSMaterial(t)
 	byKey := map[types.NamespacedName]*networkingv1.Ingress{}
 	for _, ing := range []*networkingv1.Ingress{
 		ingWithTLS("web", "hug", "web-tls", "web-tls"), // eligible, duplicate secret name
@@ -79,6 +136,7 @@ func TestIngressTLSCertificateRefs(t *testing.T) {
 		ingWithTLS("junk", "hug", "junk-tls"),
 		ingWithTLS("badkey", "hug", "badkey-tls"),
 		ingWithTLS("same", "hug", "same-tls"),
+		ingWithTLS("mismatch", "hug", "mismatch-tls"),
 	} {
 		byKey[types.NamespacedName{Namespace: ing.Namespace, Name: ing.Name}] = ing
 	}
@@ -87,12 +145,13 @@ func TestIngressTLSCertificateRefs(t *testing.T) {
 		ClusterStore: &store.ClusterStore{
 			Ingresses: byKey,
 			Secrets: secretsByKey(
-				tlsSecret(ns, "web-tls", testCertPEM, testKeyPEM),
-				tlsSecret(ns, "extra-tls", testCertPEM, testKeyPEM),
-				tlsSecret(ns, "foreign-tls", testCertPEM, testKeyPEM),
-				tlsSecret(ns, "junk-tls", "not a certificate", testKeyPEM),
-				tlsSecret(ns, "badkey-tls", testCertPEM, "not a key"),
-				tlsSecret(ns, "same-tls", testCertPEM, testCertPEM),
+				tlsSecret(ns, "web-tls", certPEM, keyPEM),
+				tlsSecret(ns, "extra-tls", certPEM, keyPEM),
+				tlsSecret(ns, "foreign-tls", certPEM, keyPEM),
+				tlsSecret(ns, "junk-tls", "not a certificate", keyPEM),
+				tlsSecret(ns, "badkey-tls", certPEM, "not a key"),
+				tlsSecret(ns, "same-tls", certPEM, certPEM),
+				tlsSecret(ns, "mismatch-tls", certPEM, otherKeyPEM),
 			),
 			IngressClasses: map[types.NamespacedName]*networkingv1.IngressClass{
 				{Name: "hug"}: {ObjectMeta: metav1.ObjectMeta{Name: "hug"}, Spec: networkingv1.IngressClassSpec{Controller: CONTROLLER}},
@@ -134,6 +193,7 @@ func TestIngressTLSCertificateRefs(t *testing.T) {
 func TestSyntheticGatewayBuilderHTTPSListener(t *testing.T) {
 	const ns = "app"
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	certPEM, keyPEM, _ := testTLSMaterial(t)
 
 	newBuilder := func(ingresses ...*networkingv1.Ingress) *SyntheticGatewayBuilderImpl {
 		byKey := make(map[types.NamespacedName]*networkingv1.Ingress, len(ingresses))
@@ -143,7 +203,7 @@ func TestSyntheticGatewayBuilderHTTPSListener(t *testing.T) {
 		return &SyntheticGatewayBuilderImpl{ControllerStore: &ControllerStore{
 			ClusterStore: &store.ClusterStore{
 				Ingresses: byKey,
-				Secrets:   secretsByKey(tlsSecret(ns, "web-tls", testCertPEM, testKeyPEM)),
+				Secrets:   secretsByKey(tlsSecret(ns, "web-tls", certPEM, keyPEM)),
 				Updates:   store.NewClusterUpdates(),
 			},
 			GateTree:                 &GateTree{Gateways: map[types.NamespacedName]*Gateway{}},

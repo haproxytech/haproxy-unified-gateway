@@ -15,6 +15,8 @@
 package ingress
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"path"
 	"testing"
@@ -22,6 +24,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"github.com/stretchr/testify/suite"
+	corev1 "k8s.io/api/core/v1"
 )
 
 type IngressTestSuite struct {
@@ -498,6 +501,54 @@ func (s *IngressTestSuite) Test_Ingress_WildcardHostRoutesToWildcardMap() {
 	// The wildcard serves a subdomain, not the bare suffix.
 	s.ExpectHTTPEcho(8080, "http-echo", "foo.wildcard.ingress", "/w", http.StatusOK)
 	s.ExpectHTTPEcho(8080, "http-echo", "wildcard.ingress", "/w", http.StatusNotFound)
+}
+
+// A second Secret can bring several files to the shared list. Removing one
+// member must leave both hosts and both canonical certificates in service.
+func (s *IngressTestSuite) Test_Ingress_TLSBundleMemberLifecycle() {
+	fixture := path.Join(utils.GetCRDFixturePath(), "basic", "sni")
+	manifests := []string{"ingressclass.yaml", "offload-secret.yaml", "http-echo.yaml", "ingress.yaml"}
+	s.CreateFixtures(fixture, manifests)
+	defer s.CleanupFixtures(fixture, manifests)
+
+	test := s.IntTest()
+	const frontend = "https_8443"
+	paths := s.YamlToCrtList(frontend, path.Join(fixture, "expectations", "crtlists.yaml"))
+	s.Require().Len(paths, 2)
+	s.ExpectCrtList(test.Ctx, frontend, paths[:1])
+	s.ExpectHTTPSEcho(8443, "http-echo", "offload.haproxy", "offload.haproxy", "/", http.StatusOK)
+
+	cfg, err := httpclient.SelfSignedTLSConfig("offload2.haproxy")
+	s.Require().NoError(err)
+	pair := cfg.Certificates[0]
+	der, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	s.Require().NoError(err)
+	crt := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]})
+	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	secret := &corev1.Secret{
+		Namespace: test.Namespace, Name: "offload2", Type: corev1.SecretTypeTLS,
+		Data: map[string][]byte{
+			corev1.TLSCertKey: crt, corev1.TLSPrivateKeyKey: key,
+			"ecdsa.crt": crt, "ecdsa.key": key,
+		},
+	}
+	s.Require().NoError(test.Client.Create(test.Ctx, secret))
+	defer func() { s.Require().NoError(test.Client.Delete(test.Ctx, secret)) }()
+
+	member := paths[1] + ".ecdsa"
+	s.ExpectCrtList(test.Ctx, frontend, append(paths, member))
+	s.ExpectCertificateLoaded(test.Ctx, member, "/CN=offload2.haproxy")
+	s.ExpectHTTPSEcho(8443, "http-echo", "offload2.haproxy", "offload2.haproxy", "/", http.StatusOK)
+
+	delete(secret.Data, "ecdsa.crt")
+	delete(secret.Data, "ecdsa.key")
+	s.Require().NoError(test.Client.Update(test.Ctx, secret))
+	s.ExpectCrtList(test.Ctx, frontend, paths)
+	s.ExpectCertificates(test.Ctx, s.YamlToCertificates(path.Join(fixture, "expectations", "certificates.yaml")))
+	s.WaitForApplyIdle()
+	s.Require().NoFileExists(member)
+	s.ExpectHTTPSEcho(8443, "http-echo", "offload.haproxy", "offload.haproxy", "/", http.StatusOK)
+	s.ExpectHTTPSEcho(8443, "http-echo", "offload2.haproxy", "offload2.haproxy", "/", http.StatusOK)
 }
 
 // An Ingress may pair several hosts with their own TLS certificates. HUG loads

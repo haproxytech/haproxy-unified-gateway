@@ -54,6 +54,11 @@ func (h *AppManagerImpl) applyCertificatesOnDisk(d diffs.HaproxyConfDiffs) error
 	for _, cert := range d.Updated.Certs {
 		errs.Add(h.certStorage.WriteOnDisk(cert))
 	}
+	// A partial list would disagree with the runtime diff. Let the apply queue
+	// retry the set before publishing any lists or removing old certificates.
+	if err := errs.Result(); err != nil {
+		return err
+	}
 	for _, crtList := range d.Created.CrtLists {
 		errs.Add(h.certStorage.WriteCrtListOnDisk(crtList))
 	}
@@ -208,7 +213,7 @@ func (h *AppManagerImpl) runtimeDeleteCert(cert certificate.CertificateData) err
 	defer h.certMu.Unlock()
 
 	certName := cert.Path.FullPath()
-	if err := h.client.RuntimeClient().DeleteCertEntry(certName); err != nil {
+	if err := h.certRuntime.DeleteCertEntry(certName); err != nil {
 		return err
 	}
 	h.logger.LogAttrs(context.Background(), slog.LevelDebug, "ok: `del ssl cert`", slog.String("cert", certName))
