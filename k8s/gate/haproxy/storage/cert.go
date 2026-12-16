@@ -79,34 +79,16 @@ func (c *CertificateStorageDefault) CertPath(secretKey client.ObjectKey) futils.
 	}
 }
 
-func (c *CertificateStorageDefault) NewCertificateData(secret *v1.Secret) (certificate.CertificateData, error) {
-	var pemOk bool
-	var certData certificate.CertificateData
-
+func (c *CertificateStorageDefault) NewCertificateData(secret *v1.Secret) ([]certificate.CertificateData, error) {
 	secretNsName := types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace}
-	for _, k := range []string{"tls", "rsa", "ecdsa", "dsa"} {
-		keyValue, keyOk := secret.Data[k+".key"]
-		crtValue, crtOk := secret.Data[k+".crt"]
-		if keyOk && crtOk {
-			pemOk = true
-			certFilePath := c.CertPath(secretNsName)
-			certPath := certFilePath.FullPath()
-			if k != "tls" {
-				// HAProxy "cert bundle"
-				certFilePath.FileName = fmt.Sprintf("%s.%s", certPath, k)
-			}
-			content := certContent(keyValue, crtValue)
-			certData = certificate.NewCertificateData(certFilePath, content)
-		}
-	}
-	if !pemOk {
-		err := fmt.Errorf("certificate or private key missing in %s", secretNsName)
+	certData, err := newCertificateData(c.logger, c.CertPath(secretNsName), secret)
+	if err != nil {
 		c.logger.LogAttrs(
 			context.Background(), slog.LevelError, "Certificate [new]",
 			logging.LogAttrKey(secretNsName),
 			logging.LogAttrError(err),
 		)
-		return certData, err
+		return nil, err
 	}
 	return certData, nil
 }

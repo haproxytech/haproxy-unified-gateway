@@ -21,10 +21,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/renameio/v2"
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/metrics"
+	v1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -40,49 +42,49 @@ func (c *CertificateStorageDefault) CertListPath(virtualListenerName string) fut
 	}
 }
 
-func (c *CertificateStorageDefault) NewCrtListData(virtualListenerName string, secretKeys map[client.ObjectKey]struct{}) certificate.CrtListData {
-	certFullPaths := make([]string, 0, len(secretKeys))
-	for secretKey := range secretKeys {
-		certFullPaths = append(certFullPaths, c.CertPath(secretKey).FullPath())
+func (c *CertificateStorageDefault) NewCrtListData(virtualListenerName string, secrets map[client.ObjectKey]*v1.Secret) certificate.CrtListData {
+	return newCrtListData(c, c.logger, virtualListenerName, secrets)
+}
+
+func newCrtListData(layout CertificateStorage, logger *slog.Logger, name string, secrets map[client.ObjectKey]*v1.Secret) certificate.CrtListData {
+	paths := make([]string, 0, len(secrets))
+	for key, secret := range secrets {
+		entries, err := crtListEntries(logger, layout.CertPath(key), secret)
+		if err != nil {
+			logger.LogAttrs(context.Background(), slog.LevelError, "crt-list [discard][unusable secret]",
+				logging.LogAttrVirtualListenerName(name), logging.LogAttrKey(key), logging.LogAttrError(err))
+			continue
+		}
+		paths = append(paths, entries...)
 	}
-	slices.Sort(certFullPaths)
-	crtListPath := c.CertListPath(virtualListenerName)
-	return certificate.NewCrtListData(crtListPath, certFullPaths)
+	slices.Sort(paths)
+	return certificate.NewCrtListData(layout.CertListPath(name), paths)
+}
+
+// Never truncate the list used by the last commit. Reject incomplete input
+// rather than silently delivering different lists to disk and the runtime.
+func writeCrtList(path string, entries []string) error {
+	if len(entries) == 0 {
+		return fmt.Errorf("cannot write empty crt-list %s", path)
+	}
+	for _, entry := range entries {
+		info, err := os.Stat(entry)
+		if err != nil {
+			return fmt.Errorf("checking certificate for crt-list %s: %w", path, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("invalid certificate file %s for crt-list %s", entry, path)
+		}
+	}
+	return renameio.WriteFile(path, []byte(strings.Join(entries, "\n")+"\n"), 0o644)
 }
 
 func (c *CertificateStorageDefault) WriteCrtListOnDisk(crtList certificate.CrtListData) error {
 	crtListFullPath := crtList.Path.FullPath()
-
-	// SORT them
-	slices.Sort(crtList.Content)
-	// Now write sorted paths
-	var builder strings.Builder
-	for _, crtFullPath := range crtList.Content {
-		builder.WriteString(crtFullPath)
-		builder.WriteString("\n")
-	}
-
-	// Create or open the file for writing.
-	file, err := os.Create(crtListFullPath)
-	if err != nil {
+	if err := writeCrtList(crtListFullPath, crtList.Content); err != nil {
 		metrics.CrtListStorageOperations.WithLabelValues("write", "error").Inc()
-		c.logger.LogAttrs(
-			context.Background(), slog.LevelError, "crt-list [not written]",
-			slog.String("crt-list", crtListFullPath),
-		)
-		return err
-	}
-	// Use a defer statement to ensure the file is closed at the end of the function.
-	defer file.Close()
-
-	// Write the entire string from the builder to the file in a single operation.
-	_, err = file.WriteString(builder.String())
-	if err != nil {
-		metrics.CrtListStorageOperations.WithLabelValues("write", "error").Inc()
-		c.logger.LogAttrs(
-			context.Background(), slog.LevelError, "crt-list [not written]",
-			slog.String("crt-list", crtListFullPath),
-		)
+		c.logger.LogAttrs(context.Background(), slog.LevelError, "crt-list [not written]",
+			slog.String("crt-list", crtListFullPath), logging.LogAttrError(err))
 		return err
 	}
 

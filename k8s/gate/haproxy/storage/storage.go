@@ -77,18 +77,22 @@ var MapFilesTypes = []string{
 // CertStorage is the certificate model Gate needs: where a certificate lives
 // and its content. The Gate library never touches the files.
 type CertStorage interface {
-	// CertPath returns the FilePath for the a Certificate
+	// CertPath returns the canonical PEM path for a Secret.
 	CertPath(secretKey client.ObjectKey) futils.FilePath
-	// NewCertificateData returns the new CertificateData for a given secret
-	NewCertificateData(secret *v1.Secret) (certificate.CertificateData, error)
+	// NewCertificateData returns one CertificateData per certificate pair the
+	// Secret carries: the canonical tls file first, then one per HAProxy
+	// certificate bundle member. An error means nothing must be
+	// written for this Secret.
+	NewCertificateData(secret *v1.Secret) ([]certificate.CertificateData, error)
 }
 
 // CrtListStorage is the crt-list model Gate needs: its path and its content.
 type CrtListStorage interface {
 	// CertListPath returns the FilePath for the crt-file file.
 	CertListPath(virtualListenerName string) futils.FilePath
-	// NewCrtListData returns the new CrtListData
-	NewCrtListData(virtualListenerName string, secretKeys map[client.ObjectKey]struct{}) certificate.CrtListData
+	// NewCrtListData lists the same accepted members as NewCertificateData.
+	// A Secret key alone does not say which extra pairs are present.
+	NewCrtListData(virtualListenerName string, secrets map[client.ObjectKey]*v1.Secret) certificate.CrtListData
 }
 
 // CertificateStorage is what the Gate library consumes. An embedder that keeps
