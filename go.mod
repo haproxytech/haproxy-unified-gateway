@@ -8,7 +8,7 @@ require (
 	github.com/go-openapi/strfmt v0.28.1
 	github.com/google/go-cmp v0.7.0
 	github.com/google/renameio/v2 v2.0.2
-	github.com/haproxytech/client-native/v6 v6.3.14
+	github.com/haproxytech/client-native/v6 v6.3.17
 	github.com/imdario/mergo v0.3.16
 	github.com/joho/godotenv v1.5.1
 	github.com/lmittmann/tint v1.2.1
