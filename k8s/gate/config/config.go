@@ -236,7 +236,7 @@ func CreateBaseHandler(handlerType logging.LogHandlerType, defaultLevel slog.Lev
 			Level: defaultLevel,
 		})
 	case logging.LogHandlerTypeText:
-		return tint.NewHandler(os.Stdout, &tint.Options{
+		return tint.NewTextHandler(os.Stdout, &tint.Options{
 			Level:   slog.LevelDebug,
 			NoColor: os.Getenv("NO_COLOR") != "",
 			ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
