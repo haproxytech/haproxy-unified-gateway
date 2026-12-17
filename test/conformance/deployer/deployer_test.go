@@ -21,9 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -123,7 +123,7 @@ func TestGatewayNameLabelValue(t *testing.T) {
 	svc := r.buildService(res, gwNS, gwName, res)
 	for _, labels := range []map[string]string{deploy.Labels, svc.Labels} {
 		for k, v := range labels {
-			require.Empty(t, validation.IsValidLabelValue(v), "label %s=%q", k, v)
+			require.Empty(t, content.IsLabelValue(v), "label %s=%q", k, v)
 		}
 	}
 	require.Equal(t, gwName[:63], deploy.Labels[labelGatewayNameKey])

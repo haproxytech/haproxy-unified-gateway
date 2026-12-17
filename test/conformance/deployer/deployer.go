@@ -32,12 +32,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -391,10 +391,10 @@ func resourceName(gwNS, gwName string) string {
 // Gateway names may exceed the 63-byte label value limit (253-byte DNS
 // subdomains since Gateway API v1.7.0); truncate the excess for labels.
 func gatewayNameLabelValue(gwName string) string {
-	if len(gwName) <= validation.LabelValueMaxLength {
+	if len(gwName) <= content.LabelValueMaxLength {
 		return gwName
 	}
-	return strings.TrimRight(gwName[:validation.LabelValueMaxLength], "-._")
+	return strings.TrimRight(gwName[:content.LabelValueMaxLength], "-._")
 }
 
 // serviceLabelValue returns the value of the app.kubernetes.io/name label
