@@ -591,6 +591,12 @@ spec:
                       maximum: 65535
                       minimum: 1
                       type: integer
+                    healthcheck:
+                      description: |-
+                        Name of the healthcheck section used to check this server, in place of the check settings of its proxy
+                        Pattern: ^[^\s]+$
+                      pattern: ^[^\s]+$
+                      type: string
                     idle_ping:
                       description: |-
                         idle ping
@@ -3770,6 +3776,12 @@ spec:
                         maximum: 65535
                         minimum: 1
                         type: integer
+                      healthcheck:
+                        description: |-
+                          Name of the healthcheck section used to check this server, in place of the check settings of its proxy
+                          Pattern: ^[^\s]+$
+                        pattern: ^[^\s]+$
+                        type: string
                       id:
                         description: id
                         format: int64
@@ -4558,6 +4570,12 @@ spec:
                         maximum: 65535
                         minimum: 1
                         type: integer
+                      healthcheck:
+                        description: |-
+                          Name of the healthcheck section used to check this server, in place of the check settings of its proxy
+                          Pattern: ^[^\s]+$
+                        pattern: ^[^\s]+$
+                        type: string
                       id:
                         description: id
                         format: int64

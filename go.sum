@@ -133,8 +133,8 @@ github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 h1:vzlTzzi4tHLa/JQdIE5LeXw6SEX
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0/go.mod h1:FHXQZnW5pA0txiMr3jApv9uNJzZ+7mYZd+u+PPenCFU=
 github.com/haproxytech/client-native/v5 v5.1.15 h1:oMqyDlh+vL3yRKiaapc6SESetCIir/Of3F75vtpG1Nk=
 github.com/haproxytech/client-native/v5 v5.1.15/go.mod h1:6eT7/KOsczPHFE/op1TDwfo0jQAsMffl7PuXkKJ+Mt0=
-github.com/haproxytech/client-native/v6 v6.4.5 h1:uYM1WFqaXeFuGd9l+MemYQtrK4SH8T+Sd9YgMe9ihK0=
-github.com/haproxytech/client-native/v6 v6.4.5/go.mod h1:m8q3V4Y0zCmbf8U01Kmb0hf+exlGGh573RHuzebApEk=
+github.com/haproxytech/client-native/v6 v6.4.8 h1:Iwr2WlOq72Y/zKhbBSNwzeRUlElj1ttWMD3oMcl5Gpc=
+github.com/haproxytech/client-native/v6 v6.4.8/go.mod h1:M5So+SXUh7td6d/AqhtDiO+mjKG7A4qd6JIyC+fns+M=
 github.com/haproxytech/go-logger v1.1.0 h1:HgGtYaI1ApkvbQdsm7f9AzQQoxTB7w37criTflh7IQE=
 github.com/haproxytech/go-logger v1.1.0/go.mod h1:OekUd8HCb7ubxMplzHUPBTHNxZmddOWfOjWclZsqIeM=
 github.com/haproxytech/go-method-gen v0.1.4 h1:LZgt5aGlHdOAEEYObYf8W5e/ZVVmvm7ViXkeECNQSA4=
