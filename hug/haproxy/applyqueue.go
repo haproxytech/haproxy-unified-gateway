@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/haproxytech/haproxy-unified-gateway/internal/ownercheck"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"k8s.io/apimachinery/pkg/types"
@@ -469,6 +470,8 @@ func (l *applyLoop) waitForIdle(ctx context.Context) error {
 }
 
 func (l *applyLoop) run(ctx context.Context) {
+	ownercheck.Claim(ownercheck.Applier)
+	defer ownercheck.Release(ownercheck.Applier)
 	for {
 		l.mu.Lock()
 		if l.inFlight == nil {

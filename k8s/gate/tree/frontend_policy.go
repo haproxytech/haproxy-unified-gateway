@@ -25,6 +25,7 @@ import (
 	"github.com/go-openapi/strfmt"
 
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
+	"github.com/haproxytech/haproxy-unified-gateway/internal/ownercheck"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/protocols"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -670,6 +671,7 @@ func (t *GateTree) PrepareFrontendPolicyProgrammedConditionsAfterApply(
 	generations map[types.NamespacedName]int64,
 	applicationError error,
 ) {
+	ownercheck.Check(ownercheck.GateTree)
 	t.prepareFrontendPolicyProgrammedConditions(
 		virtualListenerNames, generations, frontendPolicyConfigurationOutcomeAfterApply(applicationError),
 	)

@@ -18,40 +18,21 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/haproxytech/haproxy-unified-gateway/internal/ownercheck"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/contract"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"k8s.io/apimachinery/pkg/types"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
-// ObservedOwner names a resource a frontend was programmed against: the Gateway it serves,
-// or the ListenerSet that declared one of the entries it serves.
-type ObservedOwner struct {
-	Kind gatewayv1.Kind
-	Key  types.NamespacedName
-}
-
-// String names an owner in one token: its kind, then its namespaced name.
-func (o ObservedOwner) String() string {
-	return string(o.Kind) + "/" + o.Key.String()
-}
-
-// MarshalText is what lets a map of owners be marshalled at all.
-//
-// The apply result is logged as a whole, and it travels to the controller as this map, and
-// encoding/json refuses a map whose member name is not a string: without this the log reports
-// "object member name must be a string" instead of the generations it was handed. The old
-// shape -- a map keyed by NamespacedName, which has no MarshalText either -- had the same
-// failure, so this is not new to the per-owner routing.
-func (o ObservedOwner) MarshalText() ([]byte, error) {
-	return []byte(o.String()), nil
-}
-
-// ObservedGenerationsByOwner maps each owner a section was programmed from -- a
-// Gateway, a route -- to the generation of that owner the programming was made
-// from. The owner is what the map is keyed on, hence the name.
-type ObservedGenerationsByOwner map[ObservedOwner]int64
+// ObservedOwner and ObservedGenerationsByOwner are part of the Gate/applier diff
+// contract; they are declared in the leaf contract package so the contract does
+// not depend on the tree.
+type (
+	ObservedOwner              = contract.ObservedOwner
+	ObservedGenerationsByOwner = contract.ObservedGenerationsByOwner
+)
 
 // UpdateListenerProgrammedConditions stamps the Programmed condition of every listener whose
 // declaring resource was programmed in this apply cycle, with the generation of that
@@ -71,6 +52,7 @@ type ObservedGenerationsByOwner map[ObservedOwner]int64
 // alone, so a problem building that condition would otherwise leave no trace at
 // all.
 func (t *GateTree) UpdateListenerProgrammedConditions(logger *slog.Logger, observed ObservedGenerationsByOwner, applyErr error) {
+	ownercheck.Check(ownercheck.GateTree)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 

@@ -29,5 +29,6 @@ include:
   - local: .gitlab/security.yml
   - local: .gitlab/build.yaml
   - local: .gitlab/unit-tests.yml
+  - local: .gitlab/applier-compatibility.yml
   - local: .gitlab/conformance-tests.yml
   - local: .gitlab/metrics-report.yml

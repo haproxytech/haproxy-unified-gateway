@@ -14,6 +14,7 @@
 package handler
 
 import (
+	"github.com/haproxytech/haproxy-unified-gateway/internal/ownercheck"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 )
 
@@ -158,6 +159,7 @@ func (b *GateTreeBuilder) attachIngressBuilders(controllerStore *tree.Controller
 }
 
 func (b *GateTreeBuilder) buildGateTree() {
+	ownercheck.Check(ownercheck.GateTree)
 	// --------------
 	// Start the build process: cleanups
 	b.startBuild()
