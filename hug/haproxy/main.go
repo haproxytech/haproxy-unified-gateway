@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -190,8 +191,8 @@ func (h *AppManagerImpl) emitResult(set diffs.HaproxyConfDiffs, err error) {
 		AttemptID:                              h.attemptID.Add(1),
 		Err:                                    err,
 		ObservedGenerationsByOwner:             set.ObservedGenerationsByOwner(),
-		VirtualListenerNamesWithFrontendPolicy: set.VirtualListenerNamesWithFrontendPolicy,
-		FrontendPolicyGenerations:              set.FrontendPolicyGenerations,
+		VirtualListenerNamesWithFrontendPolicy: slices.Clone(set.VirtualListenerNamesWithFrontendPolicy),
+		FrontendPolicyGenerations:              maps.Clone(set.FrontendPolicyGenerations),
 	}
 	select {
 	case h.resultsCh <- result:

@@ -35,6 +35,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // fakeMapsStorage records the maps directories removals and fails the ones the
@@ -129,6 +130,30 @@ func TestEmitResultNeverBlocksAndDropsTheOldest(t *testing.T) {
 	// An unbuffered channel with no reader: the call still returns.
 	manager = &AppManagerImpl{resultsCh: make(chan diffs.HaproxyConfResult)}
 	manager.emitResult(diffs.HaproxyConfDiffs{}, errors.New("refused"))
+}
+
+// The result is queued while the set is still owned by the apply loop, so the
+// policy fields must be copied out of the set rather than shared with it.
+func TestEmitResultCopiesPolicyFieldsFromTheSet(t *testing.T) {
+	results := make(chan diffs.HaproxyConfResult, 1)
+	manager := &AppManagerImpl{resultsCh: results}
+	policyKey := types.NamespacedName{Namespace: "default", Name: "policy"}
+	set := diffs.HaproxyConfDiffs{
+		Created:                                structured.NewStructuredConf(),
+		Updated:                                structured.NewStructuredConf(),
+		Deleted:                                structured.NewStructuredConf(),
+		VirtualListenerNamesWithFrontendPolicy: []string{"http_8080"},
+		FrontendPolicyGenerations:              map[types.NamespacedName]int64{policyKey: 2},
+	}
+
+	manager.emitResult(set, nil)
+
+	set.VirtualListenerNamesWithFrontendPolicy[0] = "mutated"
+	set.FrontendPolicyGenerations[policyKey] = 99
+
+	got := <-results
+	require.Equal(t, []string{"http_8080"}, got.VirtualListenerNamesWithFrontendPolicy)
+	require.Equal(t, int64(2), got.FrontendPolicyGenerations[policyKey])
 }
 
 // A maps directory whose removal failed outlives the apply that carried the
