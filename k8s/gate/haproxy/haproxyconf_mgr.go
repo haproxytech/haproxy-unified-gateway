@@ -181,6 +181,10 @@ func (b *HaproxyConfMgrImpl) ComputeDiffs(ctx context.Context) error {
 
 func (b *HaproxyConfMgrImpl) GetDiffs() diffs.HaproxyConfDiffs {
 	configurationToApply := b.configuration.diffs
+	// The policy fields are derived on every call, never stored state: build
+	// them fresh so repeated calls and the stored set do not share them.
+	configurationToApply.VirtualListenerNamesWithFrontendPolicy = nil
+	configurationToApply.FrontendPolicyGenerations = nil
 	if b.controllerStore != nil && b.controllerStore.GateTree != nil {
 		for virtualListenerName, virtualListener := range b.controllerStore.GateTree.VirtualListeners {
 			if virtualListener.FrontendPolicyAttachment == nil {
