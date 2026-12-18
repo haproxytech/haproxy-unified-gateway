@@ -94,7 +94,7 @@ func (c *Configuration) upsertFrontend(logger *slog.Logger, fe *models.Frontend,
 			return err
 		}
 
-		c.structured.Frontends[fe.Name] = deepCopied
+		c.structured.Frontends[fe.Name] = fe
 		c.diffs.Created.Frontends[fe.Name] = deepCopied
 	}
 	return nil
@@ -121,8 +121,13 @@ func (c *Configuration) deleteFrontend(logger *slog.Logger, feName string) error
 	// The deleted section keeps its name and its metadata: the name is what a
 	// deletion needs, and the metadata is where its owners -- with the generations
 	// they were read at -- survive, which the input fingerprint reads to tell a new
-	// input from a repetition of the same failure.
-	c.diffs.Deleted.Frontends[fe.Name] = &models.Frontend{Name: fe.Name, Metadata: fe.Metadata}
+	// input from a repetition of the same failure. The stub is deep-copied so the
+	// diff does not share the metadata map with the store.
+	deletedFE, err := DeepCopyFrontend(&models.Frontend{Name: fe.Name, Metadata: fe.Metadata})
+	if err != nil {
+		return err
+	}
+	c.diffs.Deleted.Frontends[fe.Name] = deletedFE
 	delete(c.structured.Frontends, feName)
 	return nil
 }
@@ -175,7 +180,7 @@ func (c *Configuration) upsertBackend(logger *slog.Logger, be *models.Backend) e
 			return err
 		}
 
-		c.structured.Backends[be.Name] = deepCopied
+		c.structured.Backends[be.Name] = be
 		c.diffs.Created.Backends[be.Name] = deepCopied
 	}
 	return nil
@@ -222,8 +227,14 @@ func (c *Configuration) upsertBackendWithServers(logger *slog.Logger, beName str
 		added:   utils.SetDifference(be.Servers, beBackup.Servers),
 	}
 
-	// 2.1- Update the new Servers in Backend, so it will be written in the configuration
-	c.diffs.Updated.Backends[be.Name] = be
+	// 2.1- Update the new Servers in Backend, so it will be written in the configuration.
+	// The diff gets its own copy: the stored backend is mutated in place by later
+	// cycles while the applier may still hold the diff.
+	deepCopied, err := DeepCopyBackend(be)
+	if err != nil {
+		return ServerDiff{}, err
+	}
+	c.diffs.Updated.Backends[be.Name] = deepCopied
 	c.structured.Backends[be.Name] = be
 
 	return serverDiffs, nil
@@ -282,7 +293,7 @@ func (c *Configuration) upsertGlobal(logger *slog.Logger, global *models.Global,
 		if err != nil {
 			return err
 		}
-		c.structured.Globals[structured.GlobalKey] = deepCopied
+		c.structured.Globals[structured.GlobalKey] = global
 		c.diffs.Created.Globals[structured.GlobalKey] = deepCopied
 		c.diffs.MergeStrategies.Global = mergeStrategy
 		c.mergeStrategies.Global = mergeStrategy
@@ -337,7 +348,7 @@ func (c *Configuration) upsertDefaults(logger *slog.Logger, defaults *models.Def
 		if err != nil {
 			return err
 		}
-		c.structured.Defaults[constants.DefaultsSectionName] = deepCopied
+		c.structured.Defaults[constants.DefaultsSectionName] = defaults
 		c.diffs.Created.Defaults[constants.DefaultsSectionName] = deepCopied
 		c.diffs.MergeStrategies.Defaults = mergeStrategy
 		c.mergeStrategies.Defaults = mergeStrategy
@@ -376,8 +387,13 @@ func (c *Configuration) deleteBackend(logger *slog.Logger, beName string) error 
 	// as the diffs will be sent on a channel and used at the same time we continue to update the haproxy cfg store.
 
 	// Same as a frontend: the owners of the deleted backend live in its metadata,
-	// and the fingerprint needs them to answer "is this the same input?".
-	c.diffs.Deleted.Backends[be.Name] = &models.Backend{Name: be.Name, Metadata: be.Metadata}
+	// and the fingerprint needs them to answer "is this the same input?". The stub
+	// is deep-copied so the diff does not share the metadata map with the store.
+	deletedBE, err := DeepCopyBackend(&models.Backend{Name: be.Name, Metadata: be.Metadata})
+	if err != nil {
+		return err
+	}
+	c.diffs.Deleted.Backends[be.Name] = deletedBE
 	delete(c.structured.Backends, beName)
 	return nil
 }
