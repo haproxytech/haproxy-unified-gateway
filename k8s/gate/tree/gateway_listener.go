@@ -24,6 +24,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/contract"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/mgmtports"
 	objtypes "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/object-types"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/protocols"
@@ -42,14 +43,14 @@ import (
 // ReferenceGrant, so they are the API's spelling and not ours: a grant is matched
 // on this string.
 const (
-	kindGateway     gatewayv1.Kind = "Gateway"
-	kindListenerSet gatewayv1.Kind = "ListenerSet"
+	kindGateway     = contract.OwnerKindGateway
+	kindListenerSet = contract.OwnerKindListenerSet
 
 	// OwnerKindGateway and OwnerKindListenerSet are the values a Listener's OwnerKind
 	// carries. Exported because a consumer of a listener -- the HAProxy apply feedback
 	// that stamps Programmed, for one -- has to name the resource that declares it.
-	OwnerKindGateway     = kindGateway
-	OwnerKindListenerSet = kindListenerSet
+	OwnerKindGateway     = contract.OwnerKindGateway
+	OwnerKindListenerSet = contract.OwnerKindListenerSet
 )
 
 // Listener is a listener of the merged list of a Gateway: either one declared in

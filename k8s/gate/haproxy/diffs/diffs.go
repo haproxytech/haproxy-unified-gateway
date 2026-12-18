@@ -11,6 +11,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
+// Package diffs defines the Gate/applier contract: the payload Gate computes
+// for one apply attempt (HaproxyConfDiffs) and the result the applier sends
+// back (HaproxyConfResult). The payload carries value data only, never
+// filesystem paths, runtime commands or Gate tree state, so an embedder such
+// as an applier can apply it in another process.
 package diffs
 
 import (
@@ -24,7 +30,6 @@ import (
 	"github.com/haproxytech/client-native/v6/models"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -35,20 +40,20 @@ type MergeStrategies struct {
 }
 
 // ObservedGenerationsByOwner maps each owner a frontend was programmed from to the
-// highest generation it was programmed from, so the owner is part of the key. It is
-// the tree's type because the feedback that stamps a listener's Programmed condition
-// routes by the same (kind, key) pair.
-type ObservedGenerationsByOwner = tree.ObservedGenerationsByOwner
-
+// highest generation it was programmed from, so the owner is part of the key.
+// It is declared in observed.go as part of the diff contract.
 // HaproxyConfResult is the outcome of a single HaproxyConfDiffs processing
 // cycle, sent to the controller on the apply result channel. It exists to patch
 // Kubernetes status: no diff computation reads it.
 type HaproxyConfResult struct {
+	// Err is the attempt outcome: nil means the configuration was applied.
 	Err error
 	// ObservedGenerationsByOwner is the declaring resource -> generation the
 	// attempt carried, so status can skip a spec that moved since.
 	ObservedGenerationsByOwner ObservedGenerationsByOwner
-	FrontendPolicyGenerations  map[types.NamespacedName]int64
+	// FrontendPolicyGenerations is the policy generation each policy
+	// configuration decision was taken at, echoed for status staleness checks.
+	FrontendPolicyGenerations map[types.NamespacedName]int64
 	// VirtualListenerNamesWithFrontendPolicy names the VirtualListeners whose
 	// outcome this attempt decided, and the generations of the policies that
 	// selected them. A reload-only retry carries every policy-configured
@@ -92,22 +97,34 @@ const (
 	MapDelete MapOperation = "delete"
 )
 
+// HaproxyConfDiffs is the desired HAProxy configuration diff Gate sends to the
+// applier for one attempt. It carries only changes against Gate's own
+// last-computed desired state.
 type HaproxyConfDiffs struct {
-	Created                   structured.Structured
-	Updated                   structured.Structured
-	Deleted                   structured.Structured
+	// Created holds the structured sections (frontends, backends, global,
+	// defaults, certs, crt-lists) to create.
+	Created structured.Structured
+	// Updated holds the structured sections to update.
+	Updated structured.Structured
+	// Deleted holds the structured sections to delete.
+	Deleted structured.Structured
+	// FrontendPolicyGenerations is the policy generation each policy
+	// configuration decision of this set was taken at.
 	FrontendPolicyGenerations map[types.NamespacedName]int64
 	// Maps carries the changed entries of each delivered map file. It never
 	// carries the full map content: an ordinary update is proportional to what
 	// changed.
 	Maps map[MapKey]MapFileDiff
-
+	// MergeStrategies tells the applier how to merge each section kind
+	// ("override" or "append").
 	MergeStrategies MergeStrategies
-	// VirtualListenerNamesWithFrontendPolicy and FrontendPolicyGenerations
-	// travel with the set so the applier can echo them in the result of the
-	// attempt that carries it.
+	// VirtualListenerNamesWithFrontendPolicy names the VirtualListeners whose
+	// outcome this set decides, echoed in the result of the attempt that
+	// carries it.
 	VirtualListenerNamesWithFrontendPolicy []string
-	ReloadNeed                             bool
+	// ReloadNeed asks the applier for a reload even when the configuration
+	// sections themselves are empty.
+	ReloadNeed bool
 }
 
 // IsConfigEmpty returns true when the set carries nothing: no structured
@@ -273,7 +290,7 @@ func extractObservedGenerationsFromMetadata(
 			if namespacedName == (types.NamespacedName{}) {
 				continue
 			}
-			owner := tree.ObservedOwner{Kind: gatewayv1.Kind(ownerKind), Key: namespacedName}
+			owner := ObservedOwner{Kind: gatewayv1.Kind(ownerKind), Key: namespacedName}
 			generationSeenBefore, alreadyRecorded := generationsSeenSoFar[owner]
 			if !alreadyRecorded || int64(generationAsFloat) > generationSeenBefore {
 				generationsSeenSoFar[owner] = int64(generationAsFloat)

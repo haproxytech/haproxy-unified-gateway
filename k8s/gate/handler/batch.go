@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/haproxytech/haproxy-unified-gateway/internal/ownercheck"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/caps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/events"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy"
@@ -238,6 +239,7 @@ func (h *eventHandlerImpl) collectApplyResults(ctx context.Context) {
 // the API server: every dispatch makes the status worker read each target before
 // it can decide nothing changed.
 func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
+	ownercheck.Check(ownercheck.GateTree)
 	h.resultsMu.Lock()
 	results := h.pendingResults
 	h.pendingResults = nil
@@ -276,6 +278,8 @@ func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
 }
 
 func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.EventBatch) {
+	ownercheck.Claim(ownercheck.GateTree)
+	defer ownercheck.Release(ownercheck.GateTree)
 	start := time.Now()
 
 	h.logger.LogAttrs(
@@ -386,6 +390,7 @@ func (h *eventHandlerImpl) ingressStatusItems() []status.IngressStatus {
 }
 
 func (h *eventHandlerImpl) processBatch(batch events.EventBatch) bool {
+	ownercheck.Check(ownercheck.GateTree)
 	h.clusterStoreUpdater.ResetUpdates()
 
 	for _, e := range batch.Events {

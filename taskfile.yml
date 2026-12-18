@@ -65,10 +65,21 @@ tasks:
       - task: check-commit
       - task: tidy
       - task: format
+      - task: check-arch-doc
       - task: generate
       - task: controller-gen
       - task: lint
       - task: test
+
+  applier-compatibility:
+    desc: "run the checks of the applier-compatibility CI job"
+    cmds:
+      - go test ./internal/archtest/... ./internal/archdoc/...
+      - go run ./cmd/arch-doc-check
+      - go run ./cmd/arch-doc-gen -check
+      - go test ./hug/haproxy/...
+      - go test -tags ownercheck ./hug/haproxy/... ./k8s/gate/handler/... ./k8s/gate/tree/...
+      - CGO_ENABLED=1 go test -race ./hug/haproxy/... ./k8s/gate/handler/...
 
   # Run everything: `task test`.
   #

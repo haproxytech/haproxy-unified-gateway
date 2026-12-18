@@ -10,6 +10,16 @@ tasks:
     cmds:
       - go run .
 
+  generate-arch-doc:
+    desc: 'regenerate the Gate/applier contract section from the Go doc'
+    cmds:
+      - go run ./cmd/arch-doc-gen
+
+  check-arch-doc:
+    desc: 'check the Gate/applier contract section is up to date with the Go doc'
+    cmds:
+      - go run ./cmd/arch-doc-gen -check
+
   generate-gwapi:
     desc: 'regenerate Gateway API version-dependent files from GWAPI_VERSIONS'
     cmds:
@@ -20,4 +30,5 @@ tasks:
     cmds:
       - go generate -x ./...
       - task : generate-doc-options
+      - task : generate-arch-doc
       - task : generate-gwapi

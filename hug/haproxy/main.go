@@ -30,6 +30,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/params"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/haproxy/process"
 	"github.com/haproxytech/haproxy-unified-gateway/hug/reload"
+	"github.com/haproxytech/haproxy-unified-gateway/internal/ownercheck"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/constants"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
@@ -281,6 +282,7 @@ func (h *AppManagerImpl) Run() {
 }
 
 func (h *AppManagerImpl) applyCfgUpdates(haproxyCfgDiffs diffs.HaproxyConfDiffs) error {
+	ownercheck.Check(ownercheck.Applier)
 	var err error
 	var deletedFrontends map[string]struct{}
 	// Process the received HaproxyConfDiffs
@@ -431,6 +433,7 @@ func (h *AppManagerImpl) cleanupCommittedState(
 func (h *AppManagerImpl) applyRuntimeSideEffects(
 	d diffs.HaproxyConfDiffs, haproxyTechDefaults *models.Defaults,
 ) {
+	ownercheck.Check(ownercheck.Applier)
 	if err := h.applyCertificatesToRuntime(d); err != nil {
 		h.logger.LogAttrs(
 			context.Background(), slog.LevelWarn, "certificate runtime update incomplete",
@@ -462,6 +465,7 @@ func (h *AppManagerImpl) applyRuntimeSideEffects(
 // so the attempt is retried; the replay of its set converges because the API
 // client edits a section it already created and tolerates an absent deletion.
 func (h *AppManagerImpl) reloadIfNeeded() error {
+	ownercheck.Check(ownercheck.Applier)
 	h.logger.LogAttrs(context.Background(), slog.LevelInfo, "Haproxy reload")
 	msg, err := h.process.Service("reload")
 	if err != nil {
@@ -686,6 +690,7 @@ func (h *AppManagerImpl) hasPendingMapsRemoval() bool {
 // retry: once the diffs are applied they are reset, so they cannot carry the
 // deletion again.
 func (h *AppManagerImpl) removePendingMapsDirectoriesFromFrontends() {
+	ownercheck.Check(ownercheck.Applier)
 	h.mapsRemovalMu.Lock()
 	defer h.mapsRemovalMu.Unlock()
 	for frontendName := range h.frontendsPendingMapsRemoval {

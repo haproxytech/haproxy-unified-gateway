@@ -27,6 +27,7 @@ import (
 	"github.com/haproxytech/client-native/v6/configuration"
 	cn_options "github.com/haproxytech/client-native/v6/configuration/options"
 	"github.com/haproxytech/client-native/v6/models"
+	"github.com/haproxytech/haproxy-unified-gateway/internal/ownercheck"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
@@ -212,6 +213,7 @@ func (h *AppManagerImpl) hasPendingServerRemovals() bool {
 // unreachable socket forces a reload; the entries stay queued until the table
 // confirms absence.
 func (h *AppManagerImpl) retryPendingServerRemovals(ctx context.Context) bool {
+	ownercheck.Check(ownercheck.Applier)
 	h.serverMu.Lock()
 	pending := make([]pendingServerRemoval, 0)
 	for backend, servers := range h.pendingServerRemovals {

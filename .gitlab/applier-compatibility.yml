@@ -1,0 +1,31 @@
+# Applier compatibility: mechanically enforces documentation/apply-architecture.md.
+# See documentation/applier-compatibility.md for the checks and failure messages,
+# and documentation/apply-architecture.md for the invariants.
+applier-compatibility:
+  retry: 2
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: "$CI_PROJECT_NAMESPACE != 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push'"
+  stage: unit-tests
+  image:
+    # The golang image carries a C compiler; haproxy-alpine has none and sets
+    # CGO_ENABLED=0, and the race detector requires cgo.
+    name: $HAPROXY_REGISTRY_GO/golang:$GO_VERSION
+    entrypoint: [""]
+  tags:
+    - go
+  variables:
+    CGO_ENABLED: "1"
+    METRICS_SAMPLE_ENABLED: "0"
+  script:
+    # Import boundary, collector AST and document drift.
+    - go test ./internal/archtest/... ./internal/archdoc/...
+    - go run ./cmd/arch-doc-check
+    - go run ./cmd/arch-doc-gen -check
+    # Apply order, fault injection and recording-fake assertions.
+    - go test ./hug/haproxy/...
+    # Goroutine ownership guard.
+    - go test -tags ownercheck ./hug/haproxy/... ./k8s/gate/handler/... ./k8s/gate/tree/...
+    # Real races on the apply path.
+    - go test -race ./hug/haproxy/... ./k8s/gate/handler/...

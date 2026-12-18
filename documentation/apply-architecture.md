@@ -6,35 +6,39 @@ non-blocking split between the Gate library and the applier:
 
 - **GATE** computes the desired configuration and the diff set. It has no
   HAProxy client, performs no disk write and no runtime command.
-- **APPLIER (HUG/Fusion applier)** — HUG's `AppManager` (`hug/haproxy`) in this
-  repository, or Fusion's apply process when it embeds the Gate library. It
+- **APPLIER (applier)** — HUG's `AppManager` (`hug/haproxy`) in this
+  repository, or another applier process when it embeds the Gate library. It
   receives the diff set, merges/retries it, writes the files, applies the
   configuration and the runtime updates, reloads, and sends status-only results
-  back. Everywhere in this document, `APPLIER (HUG/Fusion applier)` means this
+  back. Everywhere in this document, `APPLIER (applier)` means this
   component, whichever process hosts it.
+
+The CI checks that enforce this document — what they verify, why they fail and
+how to fix them — are described in
+[applier-compatibility.md](applier-compatibility.md).
 
 ### How to read the diagrams
 
 - Each box is a **goroutine**; a box nested in a lane runs on that lane.
 - `-->` is a **channel handoff**. The sender resumes when the value has been
   handed to the channel, **not** when the receiver has finished acting on it.
-  That is why the GATE lane can return while the APPLIER (HUG/Fusion applier)
+  That is why the GATE lane can return while the APPLIER (applier)
   is still applying.
 - `|`/`v` is either within-goroutine progression or a queue-to-worker handoff.
 - Time runs top to bottom. The left lane is GATE; the right lane is
-  APPLIER (HUG/Fusion applier).
+  APPLIER (applier).
 - "Batch goroutine" means the goroutine currently running `HandleEventBatch`.
   The EventLoop starts a fresh one per batch but serializes them, so only one
   exists at a time.
 - There are **two doorbells**, and they wake different components:
   - `resultsReady` (cap 1): result collector → GATE EventLoop, "a result is
     queued, run a batch".
-  - `wake` (cap 1): APPLIER (HUG/Fusion applier) receive loop / timer → APPLIER
-    (HUG/Fusion applier) worker, "re-read the queue".
+  - `wake` (cap 1): APPLIER (applier) receive loop / timer → APPLIER
+    (applier) worker, "re-read the queue".
 
 ```
 +---------------------------------------------+      +------------------------------------------+
-| GATE: EventLoop, one batch at a time        |      | APPLIER (HUG/Fusion applier)             |
+| GATE: EventLoop, one batch at a time        |      | APPLIER (applier)                        |
 |                                             |      |                                          |
 | HandleEventBatch                            |      | receive loop (enqueue only)              |
 |   buildGateTree -> GateTree                 |      |                                          |
@@ -58,10 +62,10 @@ non-blocking split between the Gate library and the applier:
                                           a later batch pulls pendingResults (4).
 ```
 
-Separately, in the APPLIER (HUG/Fusion applier) lane:
+Separately, in the APPLIER (applier) lane:
 
 ```
-pending-removal timer (1 min) ---- (6) wakeUp (cap 1) ----> APPLIER (HUG/Fusion applier) worker
+pending-removal timer (1 min) ---- (6) wakeUp (cap 1) ----> APPLIER (applier) worker
 ```
 
 The numbered arrows:
@@ -81,7 +85,7 @@ The numbered arrows:
 5. `resultsReady` (cap 1) is the doorbell that makes the EventLoop run that
    later batch; it coalesces.
 6. The 1-minute pending-removal timer only rings `wake`; the retry itself runs
-   on the APPLIER (HUG/Fusion applier) worker.
+   on the APPLIER (applier) worker.
 
 ## Goroutines
 
@@ -91,13 +95,13 @@ The numbered arrows:
 | EventLoop | `mgr.Add(eventLoop)` | `monitor.go` select | Batch order; tree; GateTree access |
 | Status worker | `statusUpdater.Start` once | `status.go` | Executes prepared status writes serially |
 | Result collector | `applyResultsOnce.Do` in first batch | `batch.go` | Receives results, queues them, pings `resultsReady` |
-| APPLIER (HUG/Fusion applier) receive loop | `AppManager.Run` | `hug/haproxy/main.go` | Enqueues diffs; never applies |
-| APPLIER (HUG/Fusion applier) worker | `AppManager.Run` | `applyLoop.run` | Merge/retry/apply/emit; all runtime and reload calls |
+| APPLIER (applier)                                                                             |
+| APPLIER (applier)                                                                             |
 | Pending-removal timer | `AppManager.Run` | 1 minute ticker | Only pings `applyLoop.wakeUp`; the retry itself runs on the worker |
 | HAProxy master/worker | process manager | - | Serves traffic; reload replaces the worker |
 
 Only the **batch goroutine** touches the GateTree (build + apply feedback).
-Only the APPLIER (HUG/Fusion applier) worker touches the runtime socket, the config transaction
+Only the APPLIER (applier) worker touches the runtime socket, the config transaction
 and the process. That is what makes the asynchronous split race-free without
 locking the tree.
 
@@ -106,15 +110,15 @@ locking the tree.
 | Channel | Capacity | Producer -> consumer | On full |
 |---|---|---|---|
 | `eventCh` | 0 | reconcilers -> EventLoop | sender blocks (controller-runtime) |
-| `TransferHaproxyConfChannel` | 100 | batch goroutine -> APPLIER (HUG/Fusion applier) receive loop | batch send blocks until enqueue, selected with `ctx.Done()` |
-| `ApplyResultChannel` | 64 | APPLIER (HUG/Fusion applier) worker -> result collector | it drops the oldest result, never blocks the apply |
+| `TransferHaproxyConfChannel` | 100 | batch goroutine -> APPLIER (applier) receive loop | batch send blocks until enqueue, selected with `ctx.Done()` |
+| `ApplyResultChannel` | 64 | APPLIER (applier) worker -> result collector | it drops the oldest result, never blocks the apply |
 | `resultsReady` | 1 | result collector -> EventLoop | ping dropped (coalesced) |
 | `pendingResults` | unbounded slice, mutex | collector -> batch goroutine | drained at the end of every batch |
 | `applyLoop.wake` | 1 | receive loop / timer -> worker | ping dropped (coalesced) |
 | `statusUpdater.updates` | 50 | batch goroutine -> status worker | batch discarded with a warning |
 
 Kubernetes watch events themselves reach the EventLoop through `eventCh` from
-the controller-runtime reconcilers; they are not drawn in the APPLIER (HUG/Fusion applier) diagram.
+the controller-runtime reconcilers; they are not drawn in the APPLIER (applier) diagram.
 
 ## The result collector goroutine, and the two doorbells
 
@@ -124,10 +128,10 @@ the controller-runtime reconcilers; they are not drawn in the APPLIER (HUG/Fusio
 receiving. The batch goroutine cannot be that receiver continuously — it spends
 most of its time building the tree and computing diffs, and it is also the only
 goroutine allowed to touch the GateTree. If nobody received between batches, the
-64-slot buffer would fill and the APPLIER (HUG/Fusion applier) would start dropping results.
+64-slot buffer would fill and the APPLIER (applier) would start dropping results.
 
-So one small goroutine is started once (`applyResultsOnce.Do` on the first
-batch) and does only this, forever:
+So one small goroutine (`collectApplyResults`), started once
+(`applyResultsOnce.Do` on the first batch), does only this, forever:
 
 ```go
 for {
@@ -154,7 +158,7 @@ batch drains all ten.
 
 ### Why `wake` is a separate doorbell
 
-The APPLIER (HUG/Fusion applier) worker sleeps in a `select` on `ctx.Done()`, its retry/suspension
+The APPLIER (applier) worker sleeps in a `select` on `ctx.Done()`, its retry/suspension
 timer, and `applyLoop.wake`. `wake` carries no data; it only says "re-read the
 queue". Two producers ring it:
 
@@ -165,19 +169,19 @@ queue". Two producers ring it:
    reload — on the worker, serialized with applies.
 
 It is not a Kubernetes event and does not run a Gate batch. `resultsReady`
-wakes the GATE EventLoop; `wake` wakes the APPLIER (HUG/Fusion applier) worker.
+wakes the GATE EventLoop; `wake` wakes the APPLIER (applier) worker.
 
 ### Who wakes whom
 
 | Doorbell | Producer | Consumer | Meaning |
 |---|---|---|---|
 | `resultsReady` (cap 1) | result collector | Gate EventLoop | "a result is queued; run a batch" |
-| `applyLoop.wake` (cap 1) | APPLIER (HUG/Fusion applier) receive loop, pending-removal timer | APPLIER (HUG/Fusion applier) worker | "state changed; re-read the queue" |
+| `applyLoop.wake` (cap 1) | APPLIER (applier) receive loop, pending-removal timer | APPLIER (applier) worker | "state changed; re-read the queue" |
 
 ## Flow 1: computing the diff (Gate)
 
 ```
-EventLoop                eventHandlerImpl        APPLIER (HUG/Fusion applier)
+EventLoop                eventHandlerImpl        APPLIER (applier)
    |                            |                                |
    | timer/event/result ping    |                                |
    |--------------------------->| HandleEventBatch               |
@@ -199,7 +203,7 @@ EventLoop                eventHandlerImpl        APPLIER (HUG/Fusion applier)
    |<---------------------------| return                         |
 ```
 
-The diff set carries everything the APPLIER (HUG/Fusion applier) needs:
+The diff set carries everything the APPLIER (applier) needs:
 
 - `Created/Updated/Deleted` structured sections: frontends, backends (including
   the **full desired `Servers` set** and `DefaultServer`), global, defaults.
@@ -215,7 +219,7 @@ The diff set carries everything the APPLIER (HUG/Fusion applier) needs:
 Gate comparison is against its own last-computed desired state
 (`configuration.structured`), not the running process.
 
-## Flow 2: applying a diff in the APPLIER (HUG/Fusion applier)
+## Flow 2: applying a diff in the APPLIER (applier)
 
 ```
 receive loop          applyLoop.run (worker)             runtime/process
@@ -287,6 +291,10 @@ committed configuration: absent key becomes a create, present key an update, a
 deletion of an absent key is dropped, and map snapshots replace whole files per
 path with the newest winning.
 
+The queue state is held in `inFlight`, `pending` and `suspendedUntil`; any new
+state field on the loop is part of this state machine and must be described
+here.
+
 Retry timing: `1s, 2s`; the third failure of the same input fingerprint suspends
 the set, and the suspension restarts the budget once a minute. Gate never waits
 for any of this.
@@ -311,7 +319,7 @@ reload reason; `afterIdle` performs the reload and then resets the recorder.
 ## Flow 3: status results
 
 ```
-APPLIER (HUG/Fusion applier) worker             batch goroutine
+APPLIER (applier) worker             batch goroutine
      | emit(result)                                    |
      |---> ApplyResultChannel (64) ----> collector     |
      |                                    | pending    |
@@ -335,9 +343,15 @@ Results are advisory. Nothing in the diff computation reads them; a late result
 can neither replay nor drop a set. Draining happens on the batch goroutine so
 the GateTree has a single owner.
 
+The result payload carries `AttemptID` (logs only), `Err` (the attempt outcome),
+`ObservedGenerationsByOwner`, `VirtualListenerNamesWithFrontendPolicy` and
+`FrontendPolicyGenerations`. New fields on `HaproxyConfDiffs` or
+`HaproxyConfResult` are changes to the Gate/applier contract and must be
+described in this document.
+
 ### Ordering and merging
 
-- The APPLIER (HUG/Fusion applier) has one worker, so attempt order equals channel FIFO.
+- The APPLIER (applier) has one worker, so attempt order equals channel FIFO.
 - Results are applied to the tree in arrival order: for the same owner the
   latest result wins; disjoint owners keep the older result's writes.
 - The drain then dispatches **one** policy batch (if any result carried policy
@@ -353,10 +367,10 @@ the GateTree has a single owner.
 
 | What | Blocks? | For how long |
 |---|---|---|
-| Gate sending a diff | until the APPLIER (HUG/Fusion applier) enqueues it | microseconds/milliseconds; not the apply |
-| Gate waiting for a result | no | `Done`/`ResultCh` and their 30s/5s timeouts are gone |
-| APPLIER (HUG/Fusion applier) worker applying | yes, itself only | as long as the apply (up to minutes for remote Fusion nodes) |
-| APPLIER (HUG/Fusion applier) retry | yes, itself only | 1s/2s/4s, then 1 minute when suspended |
+| Gate sending a diff | until the APPLIER (applier) enqueues it | microseconds/milliseconds; not the apply |
+| Gate waiting for a result | no | the result wait channel and its timeout are gone |
+| APPLIER (applier)                                                                             |
+| APPLIER (applier)                                                                             |
 | Status write | no (queued) | status worker serial; per-write backoff 200ms..3s, 4 steps |
 | `WaitForApplyIdle` | yes, the calling test only | polls 10ms; 30s in `BaseSuite`, then test failure |
 
@@ -369,8 +383,8 @@ warning; the next cycle republishes.
 ```
 ctx cancelled
   EventLoop: stop timer; wait for the in-flight batch if any
-  APPLIER (HUG/Fusion applier) receive loop: return
-  APPLIER (HUG/Fusion applier) worker: return (a blocked apply observes ctx only at the boundary)
+  APPLIER (applier) receive loop: return
+  APPLIER (applier) worker: return (a blocked apply observes ctx only at the boundary)
   Pending-removal timer: return
   Status worker: return
 ```
@@ -380,15 +394,43 @@ state from the loaded configuration and the cluster; the first-sync cleanup
 regenerates deletions. Files a failed cycle had written stay on disk and are
 overwritten by the next attempt.
 
-## Fusion boundary
+## Applier boundary
 
-When Fusion embeds the Gate library, it gets the same diff set and applies it to
+When another process embeds the Gate library, it gets the same diff set and applies it to
 remote nodes. Gate holds no HAProxy client, writes no file and runs no runtime
-command; the APPLIER (HUG/Fusion applier)-side recovery (queue, retries,
+command; the APPLIER (applier)-side recovery (queue, retries,
 maps/certs/server reconciliation, reload) is its responsibility. The flags
 `RuntimeUpdateHaproxy`, `StoreMapsOnDisk` and `StoreCertificateOnDisk` are
-APPLIER (HUG/Fusion applier)-side decisions, threaded through
+APPLIER (applier)-side decisions, threaded through
 `hug/haproxy/params.Params`.
+
+## Gate/applier contract
+
+The payload and result fields below are generated from the Go doc comments of
+`k8s/gate/haproxy/diffs` by `cmd/arch-doc-gen`; do not edit this section by hand.
+
+<!-- BEGIN GENERATED: Gate/applier contract -->
+
+### `HaproxyConfDiffs`
+
+- `Created` (`structured.Structured`): Created holds the structured sections (frontends, backends, global, defaults, certs, crt-lists) to create.
+- `Updated` (`structured.Structured`): Updated holds the structured sections to update.
+- `Deleted` (`structured.Structured`): Deleted holds the structured sections to delete.
+- `FrontendPolicyGenerations` (`map[types.NamespacedName]int64`): FrontendPolicyGenerations is the policy generation each policy configuration decision of this set was taken at.
+- `Maps` (`map[MapKey]MapFileDiff`): Maps carries the changed entries of each delivered map file. It never carries the full map content: an ordinary update is proportional to what changed.
+- `MergeStrategies` (`MergeStrategies`): MergeStrategies tells the applier how to merge each section kind ("override" or "append").
+- `VirtualListenerNamesWithFrontendPolicy` (`[]string`): VirtualListenerNamesWithFrontendPolicy names the VirtualListeners whose outcome this set decides, echoed in the result of the attempt that carries it.
+- `ReloadNeed` (`bool`): ReloadNeed asks the applier for a reload even when the configuration sections themselves are empty.
+
+### `HaproxyConfResult`
+
+- `Err` (`error`): Err is the attempt outcome: nil means the configuration was applied.
+- `ObservedGenerationsByOwner` (`ObservedGenerationsByOwner`): ObservedGenerationsByOwner is the declaring resource -> generation the attempt carried, so status can skip a spec that moved since.
+- `FrontendPolicyGenerations` (`map[types.NamespacedName]int64`): FrontendPolicyGenerations is the policy generation each policy configuration decision was taken at, echoed for status staleness checks.
+- `VirtualListenerNamesWithFrontendPolicy` (`[]string`): VirtualListenerNamesWithFrontendPolicy names the VirtualListeners whose outcome this attempt decided, and the generations of the policies that selected them. A reload-only retry carries every policy-configured VirtualListener, because the reload re-checks the whole configuration.
+- `AttemptID` (`uint64`): AttemptID identifies the attempt in logs only.
+
+<!-- END GENERATED: Gate/applier contract -->
 
 ## Test synchronization
 
@@ -400,7 +442,7 @@ applyLoop.inFlight == nil && applyLoop.pending == nil && !hasPendingServerRemova
 ```
 
 It is not a production path and not a "wait for my resource" primitive: if the
-controller has not run the batch yet, the APPLIER (HUG/Fusion applier) is
+controller has not run the batch yet, the APPLIER (applier) is
 idle and the call returns. Use it after a condition/`Eventually` proves the
 controller observed the change,
 before directly reading a file it writes. Do not use it for a set that
@@ -415,7 +457,7 @@ assertions (keep `Eventually`).
 | Batch: tree, diffs, send, result drain | `k8s/gate/handler/batch.go` |
 | Diff payload | `k8s/gate/haproxy/diffs/diffs.go` |
 | Queue, merge, retry, result emission | `hug/haproxy/applyqueue.go` |
-| APPLIER (HUG/Fusion applier) lifecycle, apply order | `hug/haproxy/main.go` |
+| APPLIER (applier)                                                                             |
 | Maps delivery | `hug/haproxy/maps.go` |
 | Certificates / crt-lists delivery | `hug/haproxy/certificates.go` |
 | Server reconciliation and pending removals | `hug/haproxy/servers.go` |
