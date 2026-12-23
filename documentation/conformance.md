@@ -213,6 +213,8 @@ TCP tests then self-skip.
 - `SupportHTTPRouteCORS` (Extended, in `GATEWAY-HTTP`)
 - `SupportHTTPRouteParentRefPort` (Extended, in `GATEWAY-HTTP`)
 - `SupportHTTPRouteDestinationPortMatching` (Extended, in `GATEWAY-HTTP`)
+- `SupportHTTPRouteRetryCodes` (Extended, in `GATEWAY-HTTP`)
+- `SupportHTTPRouteRetryConnectionError` (Extended, in `GATEWAY-HTTP`)
 - `SupportTLSRoute` (from the `GATEWAY-TLS` profile)
 - `SupportTCPRoute` (from the `GATEWAY-TCP` profile)
 - `SupportListenerSet` when `HUG_TEST_LISTENERSET=1`

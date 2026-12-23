@@ -149,6 +149,9 @@ func TestConformance(t *testing.T) {
 		features.SupportHTTPRouteDestinationPortMatching,
 		// Extended: named rules route exactly like unnamed ones.
 		features.SupportHTTPRouteNamedRouteRule,
+		// Extended: http route retries.
+		features.SupportHTTPRouteRetryCodes,
+		features.SupportHTTPRouteRetryConnectionError,
 	}
 
 	// HUG_TEST_HTTP_ONLY=1 enrolls only the GATEWAY-HTTP profile: the TLS and
