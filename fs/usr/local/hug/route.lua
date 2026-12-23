@@ -444,6 +444,9 @@ local MAP_INDEX_TTL = 1
 
 local patref_cache = {}
 
+-- gen_probe_key is added then deleted once per map; no route key can equal it.
+local gen_probe_key = "__hug_gen_probe__"
+
 -- get_regex returns the compiled form of a map regex pattern, from the
 -- regex_cache declared at the top of the file. Map keys are POSIX ERE
 -- written by the controller; Lua patterns cannot express them (no
@@ -473,6 +476,12 @@ local function get_ref(filepath)
     end
     local ok, ref = pcall(core.get_patref, filepath)
     if ok and ref then
+        -- An empty map has no generation; iterating it crashes the worker.
+        -- shortcut: one add and delete creates the generation, drop once HAProxy carries the fix.
+        pcall(function()
+            ref:add(gen_probe_key, "1")
+            ref:del(gen_probe_key)
+        end)
         patref_cache[filepath] = ref
         return ref
     end
