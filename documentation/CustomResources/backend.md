@@ -296,12 +296,16 @@ HUG baseline backend
 The Service-level CR is always merged **last**, so for any field it sets, the
 **Service wins over the route-level CR**.
 
+An `HTTPRoute` rule with a `retry` field is applied after both CRs. It replaces
+the `retries` and `retry_on` values of its backend. See [retry.md](../retry.md).
+
 ---
 
 ## Backend identity
 
-HUG names each backend from `service + port + filter-hash`. The **route-level**
-`ExtensionRef` Backend CRs are part of that filter hash, so two `backendRef`s to
+HUG names each backend from `service + port + filter-hash`. The hash covers the
+rule and `backendRef` filters, and the rule's `retry` setting. The **route-level**
+`ExtensionRef` Backend CRs are part of that hash, so two `backendRef`s to
 the same service/port that reference different route-level CRs produce **two
 distinct backends**.
 
@@ -309,7 +313,7 @@ The **Service-level** annotation is **not** part of the hash: it applies uniform
 to every backend of the Service and never changes a backend's name.
 
 Consequence: two routes that resolve to the same service/port with identical
-filters share **one** backend. If they also carry conflicting route-level CRs the
+filters and `retry` settings share **one** backend. If they also carry conflicting route-level CRs the
 backend is built once from whichever `backendRef` is processed — there is no
 conflict detection. Keep per-route tuning consistent, or move shared tuning to the
 Service-level annotation.

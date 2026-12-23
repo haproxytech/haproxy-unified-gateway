@@ -80,10 +80,12 @@ func (b *HTTPRouteBuilderImpl) computeGateTreeUpdates() {
 			b.buildRules(httpRoute)
 		}
 
-		// Merge the backendRef conditions, then filter and match conditions
+		// Merge the backendRef conditions, then filter, match and retry conditions
 		httpRoute.mergeBackendConditions()
-		httpRoute.mergeFilterConditions()
-		httpRoute.mergeMatchConditions()
+		httpRoute.mergeRuleConditions()
+
+		// Validate route based on parent refs and rules that ask for whole route rejection
+		httpRoute.validateRoute()
 		httpRoute.Conditions.SetGeneration(httpRoute.K8sResource.Generation)
 	}
 }
@@ -192,6 +194,7 @@ func (b *HTTPRouteBuilderImpl) buildRules(httpRoute *HTTPRoute) {
 		rule.checkBackendRef(httpRoute, *b.ControllerStore, b.referenceGrantManager)
 		rule.checkFilters()
 		rule.checkMatches(b.regexValidator)
+		rule.checkRetry()
 	}
 
 	// Per-rule caps cannot see the aggregate: several rules can share one map

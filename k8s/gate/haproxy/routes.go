@@ -278,38 +278,36 @@ func (b *RouteMgrImpl) onValidHTTPRouteUpserted(origin maps.ResourceOrigin, rout
 	desired := newDesiredBackendsMaps()
 
 	for ruleIdx, rule := range route.Rules {
-		// Redirect responses take precedence over backendless error responses.
-		if hasRedirectFilter(rule.K8sResource.Filters) {
-			// Invalid filters or unprogrammable matches drop the rule with a status condition.
-			if !rule.CheckFilters.Valid || !rule.CheckMatches.Valid {
-				continue
-			}
-			redirectBeName := b.topManager.getRedirectBackendName(rule.K8sResource.Filters)
-			desired.addHTTPRouteTarget(routeValueName, rule.K8sResource.Matches, ruleIdx, redirectBeName)
+		k8sRule := rule.K8sResource
+
+		// Unprogrammable filters, matches or retry drop the rule with a status condition.
+		if !rule.CheckFilters.Valid || !rule.CheckMatches.Valid || !rule.CheckRetry.Valid {
 			continue
 		}
 
-		// Unprogrammable filters or matches drop the rule. Invalid backendRefs
-		// do not under compatibility: their traffic share is answered by the
-		// response-only backend instead of falling through to another rule.
-		if !rule.CheckFilters.Valid || !rule.CheckMatches.Valid {
+		// Redirect responses take precedence over backendless error responses.
+		if hasRedirectFilter(k8sRule.Filters) {
+			redirectBeName := b.topManager.getRedirectBackendName(k8sRule.Filters)
+			desired.addHTTPRouteTarget(routeValueName, k8sRule.Matches, ruleIdx, redirectBeName)
 			continue
 		}
+
+		// Under compatibility, an invalid backendRef keeps its traffic share on the response-only backend.
 		if !rule.Valid && !b.topManager.params.GWAPICompat {
 			continue
 		}
 
-		if len(rule.K8sResource.BackendRefs) == 0 {
+		if len(k8sRule.BackendRefs) == 0 {
 			// Matching backendless rules must terminate instead of falling through.
-			backendName := b.topManager.getNoBackendRefsBackendName(rule.K8sResource.Filters,
-				extractFirstPathPrefix(rule.K8sResource.Matches))
-			desired.addHTTPRouteTarget(routeValueName, rule.K8sResource.Matches, ruleIdx, backendName)
+			backendName := b.topManager.getNoBackendRefsBackendName(k8sRule.Filters,
+				extractFirstPathPrefix(k8sRule.Matches))
+			desired.addHTTPRouteTarget(routeValueName, k8sRule.Matches, ruleIdx, backendName)
 			continue
 		}
 
-		matchPrefix := extractFirstPathPrefix(rule.K8sResource.Matches)
+		matchPrefix := extractFirstPathPrefix(k8sRule.Matches)
 
-		for _, backend := range rule.K8sResource.BackendRefs {
+		for _, backend := range k8sRule.BackendRefs {
 			checkResult, ok := rule.CheckBackendRef.Get(backend.BackendObjectReference)
 			var backendName string
 			if ok && checkResult.Valid {
@@ -325,7 +323,7 @@ func (b *RouteMgrImpl) onValidHTTPRouteUpserted(origin maps.ResourceOrigin, rout
 				if backend.Port != nil {
 					svcPort = int32(*backend.Port)
 				}
-				filterHash := getFilterHash(rule.K8sResource.Filters, backend.Filters)
+				filterHash := getFilterHash(k8sRule.Filters, backend.Filters, k8sRule.Retry)
 				var err error
 				backendName, err = b.topManager.getBackendName(svckey, svcPort, filterHash)
 				if err != nil {
@@ -338,7 +336,7 @@ func (b *RouteMgrImpl) onValidHTTPRouteUpserted(origin maps.ResourceOrigin, rout
 			} else if b.topManager.params.GWAPICompat {
 				// Gateway API: traffic bound for an invalid backendRef must
 				// receive a 500 instead of falling through to another rule.
-				backendName = b.topManager.getNoBackendRefsBackendName(rule.K8sResource.Filters, matchPrefix)
+				backendName = b.topManager.getNoBackendRefsBackendName(k8sRule.Filters, matchPrefix)
 			} else {
 				b.topManager.logger.LogAttrs(
 					context.Background(), slog.LevelDebug, "Processing HTTPRoute [map update] - backend not valid",
@@ -346,7 +344,7 @@ func (b *RouteMgrImpl) onValidHTTPRouteUpserted(origin maps.ResourceOrigin, rout
 				)
 				continue
 			}
-			for _, match := range rule.K8sResource.Matches {
+			for _, match := range k8sRule.Matches {
 				bucket, _ := desired.resolveEntry(routeValueName, match)
 				conds, err := maps.NormalizeHTTPRouteMatch(match)
 				if err != nil {

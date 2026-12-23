@@ -81,6 +81,25 @@ type BackendsImpactedInCycle struct {
 	Unreferenced map[string]struct{} // map[backendName]
 }
 
+// backendParams describes the backend a route rule needs.
+type backendParams struct {
+	MetaData metadata.MetaData
+	// SessionPersistence, HTTPTimeouts and HTTPRetry come from the owning rule.
+	SessionPersistence *gatewayv1.SessionPersistence
+	HTTPTimeouts       *gatewayv1.HTTPRouteTimeouts
+	HTTPRetry          *gatewayv1.HTTPRouteRetry
+	Name               string
+	MatchPrefix        string
+	Namespace          string
+	BackendRef         gatewayv1.HTTPBackendRef
+	// RuleFilters are applied before BackendRef.Filters, so the latter override them.
+	RuleFilters []gatewayv1.HTTPRouteFilter
+	// IsHTTPBackend selects mode http; otherwise the backend uses tcp.
+	IsHTTPBackend bool
+	// IsIngressBackend resolves cr-backend references against Ingress Backend CRs.
+	IsIngressBackend bool
+}
+
 func NewBackendOwners() BackendReferencedBy {
 	return BackendReferencedBy{owners: make(map[string]map[BackendOwnerType]map[client.ObjectKey]int64)}
 }
@@ -224,24 +243,19 @@ func (b *HaproxyConfMgrImpl) upsertHTTPRouteBackends(routeKey k8stypes.Namespace
 	for ruleIndex, rule := range route.Rules {
 		k8sRule := rule.K8sResource
 
+		// Unprogrammable filters, matches or retry drop the rule with a status condition.
+		if !rule.CheckFilters.Valid || !rule.CheckMatches.Valid || !rule.CheckRetry.Valid {
+			continue
+		}
+
 		// Redirect-only: built as a pseudo-backend, before the Valid check since
 		// such rules carry no backendRefs.
 		if hasRedirectFilter(k8sRule.Filters) {
-			// Same criteria as the route maps: invalid filters or matches
-			// must not create a redirect pseudo-backend either.
-			if !rule.CheckFilters.Valid || !rule.CheckMatches.Valid {
-				continue
-			}
 			b.registerRedirectRuleBackend(routeKey, route, k8sRule, upsertedBackendsReferencedByRoute, &errs)
 			continue
 		}
 
-		// Unprogrammable filters or matches drop the rule. Invalid backendRefs
-		// do not under compatibility: their traffic share is answered by the
-		// response-only backend instead of falling through to another rule.
-		if !rule.CheckFilters.Valid || !rule.CheckMatches.Valid {
-			continue
-		}
+		// Under compatibility, an invalid backendRef keeps its traffic share on the response-only backend.
 		if !rule.Valid && !b.params.GWAPICompat {
 			continue
 		}
@@ -257,7 +271,7 @@ func (b *HaproxyConfMgrImpl) upsertHTTPRouteBackends(routeKey k8stypes.Namespace
 
 		// Iterate now on each referenced Backend.
 		for backendRefIndex, backendRef := range k8sRule.BackendRefs {
-			filterHash := getFilterHash(k8sRule.Filters, backendRef.Filters)
+			filterHash := getFilterHash(k8sRule.Filters, backendRef.Filters, k8sRule.Retry)
 			var svcPort int32
 			svcNsName := tree.ServiceNsNameKey(route.K8sResource.Namespace, backendRef.BackendObjectReference)
 			if backendRef.Port != nil {
@@ -300,6 +314,7 @@ func (b *HaproxyConfMgrImpl) upsertHTTPRouteBackends(routeKey k8stypes.Namespace
 				BackendIndex:       backendRefIndex,
 				SessionPersistence: k8sRule.SessionPersistence, //lint:ignore SA1019 deprecated upstream, kept for existing users
 				HTTPTimeouts:       k8sRule.Timeouts,
+				HTTPRetry:          k8sRule.Retry,
 			}
 			b.addImpactedHTTPBackendUpserted(beName, routeKey, backendRef, k8sRule.Filters, matchPrefix, persistenceCandidate)
 			upsertedBackendsReferencedByRoute[beName] = struct{}{}
@@ -813,27 +828,22 @@ func (b *HaproxyConfMgrImpl) cleanupUnreferencedBackendsForHTTPRoutes(ownerType 
 	return nil
 }
 
-//revive:disable:flag-parameter
-func (b *HaproxyConfMgrImpl) newBackend(backendName string, md metadata.MetaData,
-	backendRef gatewayv1.HTTPBackendRef, ruleFilters []gatewayv1.HTTPRouteFilter, matchPrefix string,
-	sessionPersistence *gatewayv1.SessionPersistence,
-	httpTimeouts *gatewayv1.HTTPRouteTimeouts, namespace string, isHTTPBackend bool, isIngressBackend bool,
-) (*models.Backend, error) {
+func (b *HaproxyConfMgrImpl) newBackend(params backendParams) (*models.Backend, error) {
 	// First, we merge the Backend CRDs from filters, if there are some
 	// Backend CRDs are defined in the Filters of type: ExtensionRef
 	// We gather all those filters, merge them and apply them
 	var optionForwardFor *models.Forwardfor
-	if isHTTPBackend {
+	if params.IsHTTPBackend {
 		optionForwardFor = &models.Forwardfor{
 			Enabled: new("enabled"),
 		}
 	}
 
 	newBackend := &models.Backend{
-		Metadata: md,
-		Name:     backendName,
+		Metadata: params.MetaData,
+		Name:     params.Name,
 		Mode: func() string {
-			if isHTTPBackend {
+			if params.IsHTTPBackend {
 				return "http"
 			}
 			return "tcp"
@@ -849,59 +859,18 @@ func (b *HaproxyConfMgrImpl) newBackend(backendName string, md metadata.MetaData
 	}
 
 	// Now Merge with the Backend CRs
-	errs := b.mergeWithBackendCRs(backendRef, newBackend, namespace, isIngressBackend)
+	errs := b.mergeWithBackendCRs(params.BackendRef, newBackend, params.Namespace, params.IsIngressBackend)
 	// Handling session persistence with cookie
-	if sessionPersistence != nil &&
-		utils.PointerDefaultValueIfNil(sessionPersistence.Type) == gatewayv1.CookieBasedSessionPersistence {
-		var sessionName string
-		if sessionPersistence.Cookie != nil {
-			sessionName = string(utils.PointerDefaultValueIfNil(sessionPersistence.Cookie.Name))
-		}
-		if sessionName == "" {
-			sessionName = fmt.Sprintf("gwapi-%s", strings.ToLower(backendName))
-		}
-
-		// We need to create a cookie for the backend
-		cookie := &models.Cookie{
-			Name:     &sessionName,
-			Type:     "insert",
-			Nocache:  true,
-			Indirect: true,
-			Dynamic:  true,
-			Domains:  []*models.Domain{},
-		}
-
-		if sessionPersistence.AbsoluteTimeout != nil {
-			absoluteTimeout, err := time.ParseDuration(string(*sessionPersistence.AbsoluteTimeout))
-			if err != nil {
-				errs.Add(err)
-			} else {
-				cookie.Maxlife = int64(absoluteTimeout.Seconds())
-			}
-		}
-
-		newBackend.Cookie = cookie
-		newBackend.BackendBase.DynamicCookieKey = cookieKey
-	}
-
-	if httpTimeouts != nil {
-		// At this time, HAProxy does not provide a way to configure the timeout for the request
-		// So we will only configure the timeout for the backend request
-		if httpTimeouts.BackendRequest != nil {
-			backendRequestTimeout, err := time.ParseDuration(string(*httpTimeouts.BackendRequest))
-			if err == nil {
-				v := int64(backendRequestTimeout.Seconds() * 1000)
-				newBackend.ServerTimeout = &v
-			}
-		}
-	}
+	errs.Add(applyHTTPRouteSessionPersistence(newBackend, params.SessionPersistence))
+	applyHTTPRouteTimeouts(newBackend, params.HTTPTimeouts)
+	applyHTTPRouteRetry(newBackend, params.HTTPRetry)
 
 	// Apply HTTP rules derived from rule-level and backendRef-level filters.
 	// Rule-level filters are applied first so that backendRef filters can override them.
-	allFilters := make([]gatewayv1.HTTPRouteFilter, 0, len(ruleFilters)+len(backendRef.Filters))
-	allFilters = append(allFilters, ruleFilters...)
-	allFilters = append(allFilters, backendRef.Filters...)
-	filterResult := haproxyfilters.ToHAProxyRules(allFilters, matchPrefix)
+	allFilters := make([]gatewayv1.HTTPRouteFilter, 0, len(params.RuleFilters)+len(params.BackendRef.Filters))
+	allFilters = append(allFilters, params.RuleFilters...)
+	allFilters = append(allFilters, params.BackendRef.Filters...)
+	filterResult := haproxyfilters.ToHAProxyRules(allFilters, params.MatchPrefix)
 	newBackend.HTTPRequestRuleList = append(newBackend.HTTPRequestRuleList, filterResult.HTTPRequestRules...)
 	newBackend.HTTPResponseRuleList = append(newBackend.HTTPResponseRuleList, filterResult.HTTPResponseRules...)
 
@@ -1238,24 +1207,31 @@ func hasRedirectFilter(filters []gatewayv1.HTTPRouteFilter) bool {
 }
 
 // getFilterHash produces a hash that uniquely identifies the backend
-// configuration derived from rule-level and backendRef-level filters.
+// configuration derived from its filters and retry settings.
 // Rule-level RequestHeaderModifier filters are combined with backendRef filters;
 // RequestRedirect and RequestMirror are excluded because they are handled separately.
-func getFilterHash(ruleFilters, backendRefFilters []gatewayv1.HTTPRouteFilter) string {
-	var combined []gatewayv1.HTTPRouteFilter
+func getFilterHash(ruleFilters, backendRefFilters []gatewayv1.HTTPRouteFilter, retry *gatewayv1.HTTPRouteRetry) string {
+	var filters []gatewayv1.HTTPRouteFilter
 	for _, f := range ruleFilters {
 		switch f.Type {
 		case gatewayv1.HTTPRouteFilterRequestHeaderModifier,
 			gatewayv1.HTTPRouteFilterResponseHeaderModifier,
 			gatewayv1.HTTPRouteFilterURLRewrite,
 			gatewayv1.HTTPRouteFilterCORS:
-			combined = append(combined, f)
+			filters = append(filters, f)
 		}
 	}
-	combined = append(combined, backendRefFilters...)
+	filters = append(filters, backendRefFilters...)
 
-	if len(combined) == 0 {
+	if len(filters) == 0 && retry == nil {
 		return "_"
+	}
+	combined := any(filters)
+	if retry != nil {
+		combined = struct {
+			Filters []gatewayv1.HTTPRouteFilter `json:"filters"`
+			Retry   *gatewayv1.HTTPRouteRetry   `json:"retry"`
+		}{Filters: filters, Retry: retry}
 	}
 	// JSON marshalling of Gateway API types should never fail in practice; if it
 	// does the hash falls back to "_" (same as no-filter), which may cause two
@@ -1470,9 +1446,8 @@ func (b *HaproxyConfMgrImpl) processBackendsUpsertedInCycle() utils.Errors {
 		}
 		beMd := b.metadataManager.BackendMetaData(routesInfo)
 
-		// All entries for a given backend name share the same filters, because the
-		// name is derived from their filter hash (see getFilterHash). So backendRef
-		// and ruleFilters are safe to take from any one entry.
+		// Filters and retry settings both contribute to the backend name (see getFilterHash).
+		// Thus backendRef, ruleFilters and HTTPRetry can come from any entry.
 		//
 		// The match prefix is NOT part of that hash, so co-owners may in principle
 		// differ on it. This only bites URLRewrite/RequestRedirect ReplacePrefixMatch:
@@ -1519,8 +1494,19 @@ func (b *HaproxyConfMgrImpl) processBackendsUpsertedInCycle() utils.Errors {
 		}
 		namespace, isIngressBackend := b.backendOrigin(ownersForRoute, backendName)
 
-		be, err := b.newBackend(backendName, beMd, backendRef, ruleFilters, matchPrefix,
-			sessionPersistence, httpTimeouts, namespace, isHTTPBackend, isIngressBackend)
+		be, err := b.newBackend(backendParams{
+			Name:               backendName,
+			MetaData:           beMd,
+			BackendRef:         backendRef,
+			RuleFilters:        ruleFilters,
+			MatchPrefix:        matchPrefix,
+			SessionPersistence: sessionPersistence,
+			HTTPTimeouts:       httpTimeouts,
+			HTTPRetry:          first.ResourceCandidate.HTTPRetry,
+			Namespace:          namespace,
+			IsHTTPBackend:      isHTTPBackend,
+			IsIngressBackend:   isIngressBackend,
+		})
 		if err != nil {
 			errs.Add(err)
 			continue
@@ -1615,6 +1601,7 @@ type ResourceCandidate struct {
 	CreationTimestamp  time.Time
 	SessionPersistence *gatewayv1.SessionPersistence
 	HTTPTimeouts       *gatewayv1.HTTPRouteTimeouts
+	HTTPRetry          *gatewayv1.HTTPRouteRetry
 	Namespace          string
 	RouteName          string
 	RuleIndex          int

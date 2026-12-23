@@ -305,7 +305,7 @@ func (b *HaproxyConfMgrImpl) backendsByServiceForHTTPRoute(routeOwners map[clien
 				}
 				backendRef := hBackendRef.BackendObjectReference
 				nsName := utils.GetNamespacedName(backendRef.Name, backendRef.Namespace, treeHTTPRoute.K8sResource.Namespace)
-				filterHash := getFilterHash(rule.K8sResource.Filters, hBackendRef.Filters)
+				filterHash := getFilterHash(rule.K8sResource.Filters, hBackendRef.Filters, rule.K8sResource.Retry)
 				var svcPort int32
 				if backendRef.Port != nil {
 					svcPort = int32(*backendRef.Port)

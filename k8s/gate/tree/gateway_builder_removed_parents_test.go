@@ -76,6 +76,7 @@ func TestDeletedListenerSetRouteIsRecheckedInTheSameCycle(t *testing.T) {
 	f.store.UnmanagedGateTree = NewGateTree()
 	route := f.route(f.listenerSetParentRef(nil))
 	route.processChecks(*f.store)
+	route.validateRoute()
 	require.True(t, route.Valid)
 	routeKey := client.ObjectKeyFromObject(route.K8sResource)
 	f.store.GateTree.HTTPRoutes = map[client.ObjectKey]*HTTPRoute{routeKey: route}
@@ -88,6 +89,7 @@ func TestDeletedListenerSetRouteIsRecheckedInTheSameCycle(t *testing.T) {
 	require.True(t, found, "the route must be checked before the deleted ListenerSet is reaped")
 	routeBuilder := &HTTPRouteBuilderImpl{ControllerStore: f.store}
 	routeBuilder.computeTreeGatewayUpdate(routeKey, update)
+	route.validateRoute()
 
 	assert.False(t, route.Valid)
 	assert.True(t, route.CheckParentRefs.Managed, "a deleted parent still owes a refusal in this cycle")

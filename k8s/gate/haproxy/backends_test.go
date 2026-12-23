@@ -495,6 +495,7 @@ func TestRedirectRuleWithInvalidMatchesKeepsNoBackend(t *testing.T) {
 				K8sResource:  gatewayv1.HTTPRouteRule{Filters: redirectFilters},
 				CheckFilters: tree.CheckResult{Valid: true},
 				CheckMatches: tree.CheckResult{Valid: matchesValid},
+				CheckRetry:   tree.CheckResult{Valid: true},
 				Valid:        matchesValid,
 			}},
 		}
@@ -570,6 +571,7 @@ func backendRefsRule(filters []gatewayv1.HTTPRouteFilter, matches []gatewayv1.HT
 		CheckBackendRef: utils.NewKeyMap[gatewayv1.BackendObjectReference, tree.CheckResult](utils.BackendObjectReferenceToKey),
 		CheckFilters:    tree.CheckResult{Valid: valid},
 		CheckMatches:    tree.CheckResult{Valid: valid},
+		CheckRetry:      tree.CheckResult{Valid: valid},
 		Valid:           valid,
 	}
 	for _, ref := range refs {

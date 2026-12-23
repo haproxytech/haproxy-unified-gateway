@@ -91,6 +91,8 @@ type CheckResult struct {
 	// - Conditions are set if there is an invalid check
 	// - Conditions is empty if the check does not make sense (for example no listener status for an invalid Gateway)
 	Valid bool
+	// RejectRoute asks for Accepted False instead of dropping only the rule
+	RejectRoute bool
 }
 
 type CheckResultRoute struct {

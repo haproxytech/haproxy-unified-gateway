@@ -280,7 +280,7 @@ func TestMergeMatchConditionsPartiallyInvalid(t *testing.T) {
 	}
 	route.Conditions = newTestRouteConditions(t)
 
-	route.mergeMatchConditions()
+	route.mergeRuleConditions()
 
 	msg := collectConditionMessages(route)
 	if !strings.Contains(msg, "Dropped Rule") {
@@ -302,7 +302,7 @@ func TestMergeMatchConditionsAllInvalid(t *testing.T) {
 	}
 	route.Conditions = newTestRouteConditions(t)
 
-	route.mergeMatchConditions()
+	route.mergeRuleConditions()
 
 	msg := collectConditionMessages(route)
 	if strings.Contains(msg, "Dropped Rule") {
@@ -321,7 +321,7 @@ func TestMergeMatchConditionsNoFailureNoCondition(t *testing.T) {
 	}
 	route.Conditions = newTestRouteConditions(t)
 
-	route.mergeMatchConditions()
+	route.mergeRuleConditions()
 
 	msg := collectConditionMessages(route)
 	if msg != "Route Accepted|" {

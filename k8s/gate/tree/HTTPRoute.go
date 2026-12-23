@@ -26,6 +26,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils"
 	utilsk8s "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils-k8s"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -141,8 +142,6 @@ func (r *HTTPRoute) SetTreeStatus(treeStatus TreeUpdate[HTTPRoute]) {
 // processChecks processes the all checks for a HTTPRoute
 func (r *HTTPRoute) processChecks(controllerStore ControllerStore) {
 	r.checkParentRefs(controllerStore)
-
-	r.Valid = r.CheckParentRefs.Valid
 }
 
 //revive:disable:function-length,cognitive-complexity
@@ -489,9 +488,18 @@ func (r *HTTPRoute) BuildConditions() {
 		return true
 	})
 	r.Conditions.SetGeneration(r.K8sResource.Generation)
+}
 
-	// This needs to change when we implement more checks
-	r.Valid = r.hasValidParentRef()
+// validateRoute is the last word on whether a route may be programmed:
+// a parent ref must accept it and no rule check may reject it.
+func (r *HTTPRoute) validateRoute() {
+	rejected := false
+	for _, rule := range r.Rules {
+		for _, result := range []CheckResult{rule.CheckFilters, rule.CheckMatches, rule.CheckRetry} {
+			rejected = rejected || (!result.Valid && result.RejectRoute)
+		}
+	}
+	r.Valid = r.hasValidParentRef() && !rejected
 }
 
 // GetParentRefNamespacedName returns the namespaced name for a parentRef reference,
@@ -533,118 +541,74 @@ func isBackendRefGroupKindSupported(backendRef gatewayv1.BackendObjectReference,
 	return true
 }
 
-// mergeFilterConditions applies any filter validation failures collected by
-// checkFilters() to the route conditions for every parent ref.
+// mergeRuleConditions reports every rule's filter, match and retry failures for
+// each parent ref.
 //
-// If all rules have invalid filters the route is fully invalid: Accepted is set
-// to False. If only a portion of rules are invalid, the spec (lines 224-227 of
-// httproute_types.go) requires Accepted: True and PartiallyInvalid: True, with
-// the invalid rules dropped.
-func (r *HTTPRoute) mergeFilterConditions() {
-	type invalidRule struct {
-		conds generic.Conditions
-		index int
-	}
-	var invalidRules []invalidRule
+// A failure on every rule, or one that rejects the route, sets Accepted False.
+// Otherwise the failing rules are dropped: Accepted True, PartiallyInvalid True.
+// The spec requires this split for a partially invalid route.
+func (r *HTTPRoute) mergeRuleConditions() {
+	var failures []string
+	var routeRejected, filterExists, unsupportedValue bool
+	allRulesDropped := true
 	for i, rule := range r.Rules {
-		if !rule.CheckFilters.Valid && len(rule.CheckFilters.Conditions) > 0 {
-			invalidRules = append(invalidRules, invalidRule{index: i, conds: rule.CheckFilters.Conditions})
+		ruleHasFailure := false
+		for j, result := range []CheckResult{rule.CheckFilters, rule.CheckMatches, rule.CheckRetry} {
+			if result.Valid || len(result.Conditions) == 0 {
+				continue
+			}
+
+			ruleHasFailure = true
+			switch {
+			case j > 0: // match or retry
+				unsupportedValue = true
+				routeRejected = routeRejected || result.RejectRoute
+			case !filterExists:
+				// An unsafe filter value is not a filter incompatibility: keep its reason.
+				filterExists = true
+				first, _ := result.Conditions.GetCondition(generic.ConditionType(gatewayv1.RouteConditionAccepted))
+				unsupportedValue = unsupportedValue || first.Reason == string(gatewayv1.RouteReasonUnsupportedValue)
+			}
+			failures = append(failures, fmt.Sprintf("rule %d: %s", i, result.Conditions.GetMessage(generic.ConditionType(gatewayv1.RouteConditionAccepted))))
+		}
+
+		if !ruleHasFailure {
+			allRulesDropped = false
 		}
 	}
-	if len(invalidRules) == 0 {
+	if len(failures) == 0 {
 		return
 	}
 
-	// An unsafe filter value is not a filter incompatibility: keep its reason.
-	first, _ := invalidRules[0].conds.GetCondition(generic.ConditionType(gatewayv1.RouteConditionAccepted))
-	unsupportedValue := first.Reason == string(gatewayv1.RouteReasonUnsupportedValue)
-
-	var conds generic.Conditions
-	if len(invalidRules) == len(r.Rules) {
-		// All rules invalid — route is fully invalid.
-		// Build a single message covering all invalid rules so no context is lost.
-		var msg strings.Builder
-		for i, ir := range invalidRules {
-			if i > 0 {
-				msg.WriteString("; ")
-			}
-			reason := ir.conds.GetMessage(generic.ConditionType(gatewayv1.RouteConditionAccepted))
-			msg.WriteString(fmt.Sprintf("rule %d: %s", ir.index, reason))
-		}
-		conds = rc.ConditionKOAcceptedIncompatibleFilters(msg.String())
-		if unsupportedValue {
-			conds = rc.ConditionKOAcceptedUnsupportedValue(msg.String())
-		}
-	} else {
-		// Only a portion of rules are invalid — drop them and signal PartiallyInvalid.
-		var msg strings.Builder
-		msg.WriteString("Dropped Rule")
-		for _, ir := range invalidRules {
-			reason := ir.conds.GetMessage(generic.ConditionType(gatewayv1.RouteConditionAccepted))
-			msg.WriteString(fmt.Sprintf(" (rule %d: %s)", ir.index, reason))
-		}
-		conds = rc.ConditionPartiallyInvalidIncompatibleFilters(msg.String())
-		if unsupportedValue {
-			conds = rc.ConditionPartiallyInvalidUnsupportedValue(msg.String())
-		}
+	ko := rc.ConditionKOAcceptedIncompatibleFilters
+	partial := rc.ConditionPartiallyInvalidIncompatibleFilters
+	if unsupportedValue {
+		ko = rc.ConditionKOAcceptedUnsupportedValue
+		partial = rc.ConditionPartiallyInvalidUnsupportedValue
 	}
 
-	r.Conditions.Conditions.Iterate(func(key string, _ generic.Conditions) bool {
+	var conds generic.Conditions
+	isPartial := false
+	if allRulesDropped || routeRejected {
+		// All rules invalid — route is fully invalid.
+		conds = ko(strings.Join(failures, "; "))
+	} else {
+		// Only a portion of rules are invalid — drop them and signal PartiallyInvalid.
+		conds = partial("Dropped Rule (" + strings.Join(failures, ") (") + ")")
+		isPartial = true
+	}
+
+	r.Conditions.Conditions.Iterate(func(key string, parentConds generic.Conditions) bool {
 		parentRefKey, err := utils.KeyToParentRef(key)
 		if err != nil {
 			return true
 		}
-		r.Conditions.MergeOverrideConditionsForParentRef(parentRefKey, conds)
-		return true
-	})
-}
-
-// mergeMatchConditions applies match-validation failures collected by
-// checkMatches() to the route conditions for every parent ref, with the same
-// all-invalid vs partially-invalid split as mergeFilterConditions.
-func (r *HTTPRoute) mergeMatchConditions() {
-	type invalidRule struct {
-		conds generic.Conditions
-		index int
-	}
-	var invalidRules []invalidRule
-	for i, rule := range r.Rules {
-		if !rule.CheckMatches.Valid && len(rule.CheckMatches.Conditions) > 0 {
-			invalidRules = append(invalidRules, invalidRule{index: i, conds: rule.CheckMatches.Conditions})
-		}
-	}
-	if len(invalidRules) == 0 {
-		return
-	}
-
-	var conds generic.Conditions
-	if len(invalidRules) == len(r.Rules) {
-		// All rules invalid — route is fully invalid.
-		var msg strings.Builder
-		for i, ir := range invalidRules {
-			if i > 0 {
-				msg.WriteString("; ")
-			}
-			reason := ir.conds.GetMessage(generic.ConditionType(gatewayv1.RouteConditionAccepted))
-			msg.WriteString(fmt.Sprintf("rule %d: %s", ir.index, reason))
-		}
-		conds = rc.ConditionKOAcceptedUnsupportedValue(msg.String())
-	} else {
-		// Only a portion of rules are invalid — drop them and signal PartiallyInvalid.
-		var msg strings.Builder
-		msg.WriteString("Dropped Rule")
-		for _, ir := range invalidRules {
-			reason := ir.conds.GetMessage(generic.ConditionType(gatewayv1.RouteConditionAccepted))
-			msg.WriteString(fmt.Sprintf(" (rule %d: %s)", ir.index, reason))
-		}
-		conds = rc.ConditionPartiallyInvalidUnsupportedValue(msg.String())
-	}
-
-	r.Conditions.Conditions.Iterate(func(key string, _ generic.Conditions) bool {
-		parentRefKey, err := utils.KeyToParentRef(key)
-		if err != nil {
+		accepted, _ := parentConds.GetCondition(generic.ConditionType(gatewayv1.RouteConditionAccepted))
+		// The spec forbids PartiallyInvalid on a parent that does not accept the route.
+		if isPartial && accepted.Status != metav1.ConditionTrue {
 			return true
 		}
+
 		r.Conditions.MergeOverrideConditionsForParentRef(parentRefKey, conds)
 		return true
 	})

@@ -49,6 +49,7 @@ func routeMapRule(match gatewayv1.HTTPRouteMatch, refs []gatewayv1.HTTPBackendRe
 		CheckBackendRef: utils.NewKeyMap[gatewayv1.BackendObjectReference, tree.CheckResult](utils.BackendObjectReferenceToKey),
 		CheckFilters:    tree.CheckResult{Valid: true},
 		CheckMatches:    tree.CheckResult{Valid: true},
+		CheckRetry:      tree.CheckResult{Valid: true},
 		Valid:           true,
 	}
 	for _, ref := range refs {

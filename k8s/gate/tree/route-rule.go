@@ -15,6 +15,9 @@ package tree
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	genericconditions "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	rc "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/routes"
@@ -39,8 +42,18 @@ type HTTPRouteRule struct {
 	// headers, query params). An invalid result prevents the rule from being
 	// programmed and surfaces a status condition.
 	CheckMatches CheckResult
-	Valid        bool
+	// Check retry holds the result of retry validation for this rule.
+	// An invalid result prevents backend creation and surfaces a status condition.
+	CheckRetry CheckResult
+	Valid      bool
 }
+
+// retryOnCodes lists the status codes HAProxy's retry-on accepts.
+// The Gateway API schema allows any value from 400 to 599.
+var retryOnCodes = []gatewayv1.HTTPRouteRetryStatusCode{401, 403, 404, 408, 421, 425, 429, 500, 501, 502, 503, 504}
+
+// maxRetryAttempts is the largest count HAProxy keeps for one request.
+const maxRetryAttempts = 65535
 
 func (r *HTTPRouteRule) checkBackendRef(httpRoute *HTTPRoute, controllerStore ControllerStore,
 	referenceGrantManager *ReferenceGrantManager,
@@ -209,6 +222,64 @@ func (r *HTTPRouteRule) checkMatches(checkRegex maps.RegexValidator) {
 	r.CheckMatches = CheckResult{Valid: true}
 }
 
+// checkRetry validates the rule's retry settings.
+// An invalid result prevents backend creation and surfaces a status condition.
+// Backoff rejects the whole route; other invalid values only drop the rule.
+func (r *HTTPRouteRule) checkRetry() {
+	if r.K8sResource.Retry == nil {
+		r.CheckRetry = CheckResult{Valid: true}
+		return
+	}
+
+	// The Gateway API requires a refused route when backoff is unsupported.
+	if r.K8sResource.Retry.Backoff != nil {
+		r.CheckRetry = CheckResult{
+			Valid:       false,
+			RejectRoute: true,
+			Conditions:  rc.ConditionKOAcceptedUnsupportedValue("backoff is not supported"),
+		}
+		r.Valid = false
+		return
+	}
+
+	// The Gateway API schema forbids negative values.
+	if r.K8sResource.Retry.Attempts != nil && *r.K8sResource.Retry.Attempts < 0 {
+		r.CheckRetry = CheckResult{
+			Valid: false,
+			Conditions: rc.ConditionKOAcceptedUnsupportedValue(fmt.Sprintf(
+				"retry attempts %d is negative, only nonnegative values are supported", *r.K8sResource.Retry.Attempts)),
+		}
+		r.Valid = false
+		return
+	}
+
+	// HAProxy keeps the retry count in a 16-bit field, so a larger value wraps.
+	if r.K8sResource.Retry.Attempts != nil && *r.K8sResource.Retry.Attempts > maxRetryAttempts {
+		r.CheckRetry = CheckResult{
+			Valid: false,
+			Conditions: rc.ConditionKOAcceptedUnsupportedValue(fmt.Sprintf(
+				"retry attempts %d is above the maximum %d", *r.K8sResource.Retry.Attempts, maxRetryAttempts)),
+		}
+		r.Valid = false
+		return
+	}
+
+	// HAProxy's retry-on accepts only these codes.
+	for _, code := range r.K8sResource.Retry.Codes {
+		if !slices.Contains(retryOnCodes, code) {
+			r.CheckRetry = CheckResult{
+				Valid: false,
+				Conditions: rc.ConditionKOAcceptedUnsupportedValue(fmt.Sprintf(
+					"retry status code %d is not one of %s", code, joinRetryCodes(retryOnCodes))),
+			}
+			r.Valid = false
+			return
+		}
+	}
+
+	r.CheckRetry = CheckResult{Valid: true}
+}
+
 // validateFilterList checks a single filter slice for incompatible combinations.
 // Returns the failing Conditions and false on error.
 // Unsupported Extended filters (e.g. RequestMirror) are silently skipped.
@@ -239,6 +310,15 @@ func filterListContains(filters []gatewayv1.HTTPRouteFilter, t gatewayv1.HTTPRou
 		}
 	}
 	return false
+}
+
+// joinRetryCodes renders retry codes for a status message.
+func joinRetryCodes(codes []gatewayv1.HTTPRouteRetryStatusCode) string {
+	codesStr := make([]string, len(codes))
+	for i, code := range codes {
+		codesStr[i] = strconv.Itoa(int(code))
+	}
+	return strings.Join(codesStr, ", ")
 }
 
 // ServiceNsNameKey returns the service Ns/Name

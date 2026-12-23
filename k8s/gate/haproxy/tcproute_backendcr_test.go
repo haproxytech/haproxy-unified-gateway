@@ -18,7 +18,6 @@ import (
 
 	"github.com/haproxytech/client-native/v6/models"
 	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
 	"github.com/stretchr/testify/require"
 	apiv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,8 +49,11 @@ func TestTCPRouteBackendMergesServiceBackendCR(t *testing.T) {
 		Name: "tcp-echo",
 		Port: new(gatewayv1.PortNumber(443)),
 	}
-	be, err := mgr.newBackend("hug_team-a_tcp-echo_443_", metadata.MetaData{}, ref, nil, "",
-		nil, nil, "team-a", false, false)
+	be, err := mgr.newBackend(backendParams{
+		Name:       "hug_team-a_tcp-echo_443_",
+		BackendRef: ref,
+		Namespace:  "team-a",
+	})
 	require.NoError(t, err)
 
 	require.Equal(t, "tcp", be.Mode)
