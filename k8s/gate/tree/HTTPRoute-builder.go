@@ -151,6 +151,8 @@ func (r *HTTPRoute) hasManagedParentRef() bool {
 func (r *HTTPRoute) ResetChecks() {
 	r.CheckParentRefs = CheckResultRoute{}
 	r.Listeners.Clear()
+	// Rules are rebuilt with their checks, only while a parent accepts the route.
+	r.Rules = nil
 }
 
 // -----------------------------------------------

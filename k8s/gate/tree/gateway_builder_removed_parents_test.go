@@ -17,10 +17,12 @@ import (
 	"log/slog"
 	"testing"
 
+	genericconditions "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	rc "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/routes"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -96,4 +98,50 @@ func TestDeletedListenerSetRouteIsRecheckedInTheSameCycle(t *testing.T) {
 	conds, found := route.CheckParentRefs.Conditions.Conditions.Get(f.listenerSetParentRef(nil))
 	require.True(t, found)
 	assert.Equal(t, rc.ConditionNotAcceptedNoMatchingParent(), conds)
+}
+
+// A route that loses its last valid parent reports only the refusal.
+// Rule errors belong to the spec that had them, not to the next generation.
+func TestRefusedRouteDoesNotReportRuleErrorsOfThePreviousSpec(t *testing.T) {
+	f := newRouteAttachFixture(t)
+	f.store.UnmanagedGateTree = NewGateTree()
+	f.store.GateTree.HTTPRoutes = map[client.ObjectKey]*HTTPRoute{}
+	builder := &HTTPRouteBuilderImpl{ControllerStore: f.store}
+	routeKey := client.ObjectKey{Namespace: "tenant", Name: "route"}
+	accepted := f.listenerSetParentRef(new(gatewayv1.SectionName("contributed")))
+	refused := f.listenerSetParentRef(new(gatewayv1.SectionName("missing")))
+	spec := gatewayv1.HTTPRouteSpec{
+		ParentRefs: []gatewayv1.ParentReference{accepted},
+		Rules: []gatewayv1.HTTPRouteRule{{Matches: []gatewayv1.HTTPRouteMatch{{
+			Path: &gatewayv1.HTTPPathMatch{Value: new("/bad\npath")},
+		}}}},
+	}
+	apply := func(generation int64, spec gatewayv1.HTTPRouteSpec) *HTTPRoute {
+		f.store.ClusterStore.Updates = store.NewClusterUpdates()
+		f.store.ClusterStore.Updates.HTTPRoutes[routeKey] = store.Update[*gatewayv1.HTTPRoute]{
+			NewObject: &gatewayv1.HTTPRoute{Namespace: routeKey.Namespace, Name: routeKey.Name, Generation: generation, Spec: spec},
+			Status:    store.StatusUpserted,
+		}
+		builder.ComputeTreeUpdates()
+		return f.store.GateTree.HTTPRoutes[routeKey]
+	}
+
+	// Generation 1: the parent accepts the route, the rule has an invalid path.
+	route := apply(1, spec)
+	acceptedCond, _ := route.Conditions.GetCondition(
+		genericconditions.ConditionType(gatewayv1.RouteConditionAccepted), accepted)
+	assert.Equal(t, metav1.ConditionFalse, acceptedCond.Status)
+	assert.Contains(t, acceptedCond.Message, "rule 0: invalid path")
+
+	// Generation 2: the path is fixed, but the parent section no longer exists.
+	spec.ParentRefs[0] = refused
+	spec.Rules[0].Matches[0].Path.Value = new("/good")
+	route = apply(2, spec)
+
+	require.False(t, route.Valid)
+	refusedCond, _ := route.Conditions.GetCondition(
+		genericconditions.ConditionType(gatewayv1.RouteConditionAccepted), refused)
+	assert.Equal(t, metav1.ConditionFalse, refusedCond.Status)
+	assert.Equal(t, string(gatewayv1.RouteReasonNoMatchingParent), refusedCond.Reason)
+	assert.NotContains(t, refusedCond.Message, "rule 0")
 }
