@@ -16,6 +16,7 @@ package storage
 import (
 	"fmt"
 	"log/slog"
+	"os"
 
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/certificate"
@@ -26,6 +27,70 @@ import (
 )
 
 type StructureType string
+
+// Environment variables selecting the storage layouts for tests and CI runs.
+const (
+	MapStorageTypeEnv  = "HUG_MAP_STORAGE_TYPE"
+	CertStorageTypeEnv = "HUG_CERT_STORAGE_TYPE"
+)
+
+// StorageTypes holds the resolved map and certificate storage layouts.
+type StorageTypes struct {
+	Maps  StructureType
+	Certs StructureType
+}
+
+// StorageTypesFromEnv resolves the storage layouts from the test-only
+// environment variables, defaulting to the nested layout when unset.
+func StorageTypesFromEnv() (StorageTypes, error) {
+	return StorageTypesFromEnvOrDefaults(StorageTypes{
+		Maps:  StructureTypeMapsDefault,
+		Certs: StructureTypeCertDefault,
+	})
+}
+
+// StorageTypesFromEnvOrDefaults resolves the storage layouts like
+// StorageTypesFromEnv, using defaults when the corresponding env var is unset.
+func StorageTypesFromEnvOrDefaults(defaults StorageTypes) (StorageTypes, error) {
+	mapType, err := structureTypeFromEnv(MapStorageTypeEnv, defaults.Maps, StructureTypeMapsDefault, StructureTypeMapsFlat)
+	if err != nil {
+		return StorageTypes{}, err
+	}
+	certType, err := structureTypeFromEnv(CertStorageTypeEnv, defaults.Certs, StructureTypeCertDefault, StructureTypeCertFlat)
+	if err != nil {
+		return StorageTypes{}, err
+	}
+	return StorageTypes{Maps: mapType, Certs: certType}, nil
+}
+
+func structureTypeFromEnv(envName string, fallback, defaultValue, flatValue StructureType) (StructureType, error) {
+	value := os.Getenv(envName)
+	switch value {
+	case "":
+		return fallback, nil
+	case string(defaultValue):
+		return defaultValue, nil
+	case string(flatValue):
+		return flatValue, nil
+	default:
+		return "", fmt.Errorf("invalid %s %q: expected %q or %q", envName, value, defaultValue, flatValue)
+	}
+}
+
+// MapPathForLayout resolves a logical nested map file path
+// (<frontend>/<file>) to the physical path of the selected layout.
+func MapPathForLayout(mapsBaseDir string, structureType StructureType, frontendName, fileName string) string {
+	var layout mapFileLayout
+	switch structureType {
+	case StructureTypeMapsDefault:
+		layout = &nestedLayout{baseDir: mapsBaseDir}
+	case StructureTypeMapsFlat:
+		layout = &flatLayout{baseDir: mapsBaseDir}
+	default:
+		panic("invalid structure type")
+	}
+	return layout.logicalPath(frontendName, fileName)
+}
 
 const (
 	// StructureTypeCertDefault handles a default storage algorithm
@@ -148,6 +213,9 @@ type MapsStorage interface {
 	GetListenerRouteWildcardMatchMapFile(frontendName string) *maps.MapFileState
 	GetMaps() map[string]map[string]*maps.MapFileState
 	ProcessMapFiles()
+	// MapPathPrefix returns the map path prefix passed to the Lua routing
+	// actions for a frontend in this storage's layout.
+	MapPathPrefix(frontendName string) string
 }
 
 // MapsMaintenance is the map disk side, used only by the applier.

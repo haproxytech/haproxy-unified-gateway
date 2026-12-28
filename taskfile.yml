@@ -106,6 +106,9 @@ tasks:
       - task: check-go-tool
         vars:
           TOOL: GOTESTSUM
+    env:
+      HUG_MAP_STORAGE_TYPE: '{{default "default" .HUG_MAP_STORAGE_TYPE}}'
+      HUG_CERT_STORAGE_TYPE: '{{default "default" .HUG_CERT_STORAGE_TYPE}}'
     vars:
       TOOL: envtest
       PKG: '{{default "./..." .PKG}}'
@@ -138,6 +141,14 @@ tasks:
             -failfast \
             -v \
             {{.PKG}}
+
+  test-flat-storage:
+    desc: "run Go tests with flat map and certificate storage (PKG, TEST_RUN, SEQUENTIAL, PARALLEL)"
+    cmds:
+      - task: test
+        vars:
+          HUG_MAP_STORAGE_TYPE: map-flat
+          HUG_CERT_STORAGE_TYPE: cert-flat
   tidy:
     desc: "run Go mod tidy"
     cmds:

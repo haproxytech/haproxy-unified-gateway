@@ -88,7 +88,7 @@ func httpFastPathRules(t *testing.T) ([]*models.HTTPRequestRule, map[string]*mod
 		"/maps/fe/path_exact.map",
 		"/maps/fe/path_prefix.map",
 		"/maps/fe/path_regex.map",
-		"/maps/fe",
+		"/maps/fe/",
 	)
 	acls := map[string]*models.ACL{}
 	for _, a := range aclList {
@@ -257,6 +257,23 @@ func TestHTTPFrontendRulesSelectRouteOrdering(t *testing.T) {
 	}
 	if !foundACL {
 		t.Error("route_is_cond ACL missing")
+	}
+}
+
+func TestHTTPFrontendRulesLuaPrefix(t *testing.T) {
+	httpRules, _ := httpFastPathRules(t)
+	seen := 0
+	for _, r := range httpRules {
+		if r.Type != "lua" || (r.LuaAction != "find_route" && r.LuaAction != "select_route") {
+			continue
+		}
+		seen++
+		if r.LuaParams != "/maps/fe/" {
+			t.Errorf("%s LuaParams = %q, want the map path prefix /maps/fe/", r.LuaAction, r.LuaParams)
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("expected find_route and select_route rules, saw %d", seen)
 	}
 }
 

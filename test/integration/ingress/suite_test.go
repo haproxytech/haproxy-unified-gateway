@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/haproxytech/client-native/v6/models"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
@@ -124,7 +125,22 @@ func (s *IngressSuite) expectIngressLBHostname(name, hostname string) {
 // It guards against an empty-named frontend ("hug_"), which appeared when a
 // synthetic listener with no virtual listener name was written to.
 func (s *IngressSuite) expectMapDirAbsent(dirName string) {
-	dir := filepath.Join(s.IntTest().HaproxyCfgDir, "maps", dirName)
+	mapsBase := filepath.Join(s.IntTest().HaproxyCfgDir, "maps")
+	if s.IntTest().MapStorageType == storage.StructureTypeMapsFlat {
+		entries, err := os.ReadDir(mapsBase)
+		if os.IsNotExist(err) {
+			return
+		}
+		s.Require().NoError(err)
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, dirName+"_") && strings.HasSuffix(name, ".map") {
+				s.T().Fatalf("expected no map files for %q, found %s", dirName, name)
+			}
+		}
+		return
+	}
+	dir := filepath.Join(mapsBase, dirName)
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		s.T().Fatalf("expected maps directory %q to be absent, stat err=%v", dir, err)
 	}

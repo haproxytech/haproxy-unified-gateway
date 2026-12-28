@@ -617,7 +617,7 @@ end
 -- path specificity is primary (exact > longest prefix > regex), exact-host
 -- breaks ties over wildcard-host, then method, header count and query count
 -- decide, per the Gateway API match precedence rules.
--- maps_dir: maps directory for this frontend (e.g. /usr/local/hug/maps/hug_http_80)
+-- maps_dir: map path prefix for this frontend (e.g. /usr/local/hug/maps/hug_http_80/ in nested layout, /usr/local/hug/maps/hug_http_80_ in flat layout)
 local HOST_EXACT, HOST_WILD = 2, 1
 
 local function find_route(txn, maps_dir)
@@ -640,8 +640,8 @@ local function find_route(txn, maps_dir)
         local host         = txn.f:var("txn.host") or ""
         local hostreversed = txn.f:var("txn.hostreversed") or ""
         local now = now_s()
-        local idx_exact = index_for(maps_dir .. "/listener_route_exact_match.map", now)
-        local idx_wild  = index_for(maps_dir .. "/listener_route_wildcard_match.map", now)
+        local idx_exact = index_for(maps_dir .. "listener_route_exact_match.map", now)
+        local idx_wild  = index_for(maps_dir .. "listener_route_wildcard_match.map", now)
         if idx_exact == nil and idx_wild == nil then return end
         for _, l in ipairs(core.tokenize(listeners, ",", true)) do
             if idx_exact ~= nil then
@@ -668,9 +668,9 @@ local function find_route(txn, maps_dir)
     end
 
     local files = {
-        exact  = maps_dir .. "/path_exact.map",
-        prefix = maps_dir .. "/path_prefix.map",
-        regex  = maps_dir .. "/path_regex.map",
+        exact  = maps_dir .. "path_exact.map",
+        prefix = maps_dir .. "path_prefix.map",
+        regex  = maps_dir .. "path_regex.map",
     }
 
     local now = now_s()
@@ -728,9 +728,9 @@ local function select_route(txn, maps_dir)
     local path = txn.f:var("txn.path")
     if lr ~= nil and lr ~= "" and path ~= nil then
         local files = {
-            exact  = maps_dir .. "/path_exact.map",
-            prefix = maps_dir .. "/path_prefix.map",
-            regex  = maps_dir .. "/path_regex.map",
+            exact  = maps_dir .. "path_exact.map",
+            prefix = maps_dir .. "path_prefix.map",
+            regex  = maps_dir .. "path_regex.map",
         }
         local r = resolve_passing(txn, files, lr .. path, #lr, ctx, now_s())
         if r ~= nil then
