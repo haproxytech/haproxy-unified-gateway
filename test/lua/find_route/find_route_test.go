@@ -15,6 +15,7 @@
 package find_route_test
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -221,5 +222,34 @@ func TestFindRoute_MultiListenerFallback(t *testing.T) {
 	_, body := h.Get(t, "/exact", "Host", "foo.example.com", "X-Listeners", "l1,l2", "X-LR-Exact", "lr2")
 	if got := parseRoute(body); got != "be_exact_r2" {
 		t.Errorf("native LR var must take precedence: got route=%q want be_exact_r2\nbody: %s", got, body)
+	}
+}
+
+// TestFindRoute_IndexRebuildUnderGC guards against a HAProxy self-deadlock:
+// the patref iterator holds the map lock while pushing strings, and a GC
+// step there finalizes an earlier iterator that takes the same lock. Keys
+// longer than 40 bytes allocate on every push, so index rebuilds reach it.
+func TestFindRoute_IndexRebuildUnderGC(t *testing.T) {
+	const indexTTL = 1100 * time.Millisecond // route.lua MAP_INDEX_TTL is 1s
+	h := harness.New(t, "haproxy.cfg")
+
+	pad := strings.Repeat("x", 60)
+	for i := range 2000 {
+		out := h.Socket(t, fmt.Sprintf("add map %s/maps/fe/path_prefix.map lr1/gc/%s/%d/ be_%s_%d", h.Dir, pad, i, pad, i))
+		if strings.Contains(out, "error") {
+			t.Fatalf("add map failed: %s", out)
+		}
+	}
+
+	// Each round expires the per-thread indexes, then spreads requests over
+	// the threads so each one rebuilds with a finished iterator to collect.
+	for range 4 {
+		time.Sleep(indexTTL)
+		for range 64 {
+			_, body := h.Get(t, "/gc/"+pad+"/7/x", "X-LR-Exact", "lr1")
+			if got, want := parseRoute(body), "be_"+pad+"_7"; got != want {
+				t.Fatalf("got route=%q want %q\nbody: %s", got, want, body)
+			}
+		}
 	}
 }
