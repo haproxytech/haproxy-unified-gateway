@@ -130,6 +130,7 @@ Environment variables forwarded from the CI job (via the Job spec):
 
 | Variable | Purpose |
 |---|---|
+| `HUG_TEST_MODE` | Named conformance test mode (see [conformance-modes.md](conformance-modes.md)) |
 | `CONFORMANCE_RUN_TEST` | Run only a specific test by name |
 | `CONFORMANCE_SKIP_TESTS` | Comma-separated list of tests to skip |
 
@@ -207,6 +208,20 @@ is no registry to pull from.
 ### After script — `kind-delete`
 
 Deletes the Kind cluster regardless of whether the job succeeded or failed.
+
+---
+
+## Nightly flat-storage run
+
+The nightly pipeline also runs `conformance-flat-storage-GW-API-1_5_0`, the same
+suite with `HUG_TEST_MODE=sequential-flat-storage`. That mode sets
+`HUG_MAP_STORAGE_TYPE=map-flat` and `HUG_CERT_STORAGE_TYPE=cert-flat`; the
+conformance harness forwards both variables to the per-Gateway controller
+Deployments, and `cmd/start` selects the storage layouts from them only in a
+`teststorage`-tagged build (the CI controller image is built with
+`BUILD_TAGS=teststorage`; production builds ignore the variables). The job is
+`allow_failure: true` and does not feed the report diff. See
+[conformance-modes.md](conformance-modes.md).
 
 ---
 

@@ -52,6 +52,12 @@ requests directly to the per-Gateway `LoadBalancer` service IPs assigned by
 
 ### Quick start
 
+`task conformance-run` runs the `sequential` mode: the per-Gateway deployer
+gives each test Gateway its own controller, and the suite runs its tests one at
+a time. `MODE=sequential-flat-storage` selects flat map and certificate storage
+for that layout (see [conformance-modes.md](conformance-modes.md), which also
+covers the flat-storage image requirement).
+
 ```bash
 task kind-create
 task conformance-run
@@ -94,10 +100,12 @@ The conformance report is the artifact implementations submit to the upstream
 | `CONFORMANCE_SKIP_TESTS` | _(unset)_ | Comma-separated list of test shortnames to skip |
 | `CONFORMANCE_REPORT_OUTPUT` | `conformance-report.yaml` | Path for the conformance report |
 | `HUG_GATEWAY_CLASS` | `haproxy` | GatewayClass name used in tests |
+| `HUG_TEST_MODE` | `sequential` | Named test mode; see [conformance-modes.md](conformance-modes.md) |
+| `HUG_MAP_STORAGE_TYPE` / `HUG_CERT_STORAGE_TYPE` | _(mode)_ | Override: storage layout (`default`/`map-flat`, `default`/`cert-flat`) |
 
 ---
 
-## Conformance profiles
+## Gateway API conformance profiles
 
 | Profile | Status |
 |---|---|
