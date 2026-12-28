@@ -97,20 +97,23 @@ func testSecret(data map[string][]byte) *corev1.Secret {
 
 // An invalid replacement must not change the file used by the last commit.
 func TestCrtListRejectsIncompleteReplacement(t *testing.T) {
-	storage := certificateStorages(t)["default"]
-	dir := t.TempDir()
-	good := filepath.Join(dir, "good.pem")
-	require.NoError(t, os.WriteFile(good, []byte("pem"), 0o600))
-	list := storage.CertListPath("shared")
-	write := func(entries ...string) error {
-		return storage.WriteCrtListOnDisk(certificate.NewCrtListData(list, entries))
+	for name, storage := range certificateStorages(t) {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			good := filepath.Join(dir, "good.pem")
+			require.NoError(t, os.WriteFile(good, []byte("pem"), 0o600))
+			list := storage.CertListPath("shared")
+			write := func(entries ...string) error {
+				return storage.WriteCrtListOnDisk(certificate.NewCrtListData(list, entries))
+			}
+			require.NoError(t, write(good))
+			missing := filepath.Join(dir, "missing.pem")
+			require.ErrorIs(t, write(good, missing), os.ErrNotExist)
+			require.Error(t, write())
+			require.Error(t, write(dir))
+			require.Equal(t, []string{good}, readCrtList(t, list))
+		})
 	}
-	require.NoError(t, write(good))
-	missing := filepath.Join(dir, "missing.pem")
-	require.ErrorIs(t, write(good, missing), os.ErrNotExist)
-	require.Error(t, write())
-	require.Error(t, write(dir))
-	require.Equal(t, []string{good}, readCrtList(t, list))
 }
 
 // TestNewCertificateDataWritesOneFilePerPair checks that a Secret carrying
@@ -245,14 +248,6 @@ func TestCrtListListsExactlyTheFilesWritten(t *testing.T) {
 	tlsCert, tlsKey := testCertPEMs(t, "tls.example.com")
 	rsaCert, rsaKey := testCertPEMs(t, "rsa.example.com")
 
-	// The default layout is the one the HUG applier writes; the flat layout
-	// refuses disk operations by design.
-	storage, err := NewDefaultCertificateStorage(
-		filepath.Join(t.TempDir(), "certs"), filepath.Join(t.TempDir(), "crt-lists"),
-		testLogger(), testLinkID,
-	)
-	require.NoError(t, err)
-
 	const listener = "listener1"
 	secretKey := client.ObjectKey{Namespace: "namespace1", Name: "secret1"}
 	secret := testSecret(map[string][]byte{
@@ -260,33 +255,37 @@ func TestCrtListListsExactlyTheFilesWritten(t *testing.T) {
 		"rsa.crt": rsaCert, "rsa.key": rsaKey,
 	})
 
-	// The applier: certificate files first, then the crt-list.
-	certData, err := storage.NewCertificateData(secret)
-	require.NoError(t, err)
-	for _, cert := range certData {
-		require.NoError(t, storage.WriteOnDisk(cert))
-	}
-	crtList := storage.NewCrtListData(listener, map[client.ObjectKey]*corev1.Secret{secretKey: secret})
-	require.NoError(t, storage.WriteCrtListOnDisk(crtList))
+	for name, storage := range certificateStorages(t) {
+		t.Run(name, func(t *testing.T) {
+			// The applier: certificate files first, then the crt-list.
+			certData, err := storage.NewCertificateData(secret)
+			require.NoError(t, err)
+			for _, cert := range certData {
+				require.NoError(t, storage.WriteOnDisk(cert))
+			}
+			crtList := storage.NewCrtListData(listener, map[client.ObjectKey]*corev1.Secret{secretKey: secret})
+			require.NoError(t, storage.WriteCrtListOnDisk(crtList))
 
-	entries := readCrtList(t, crtList.Path)
-	require.Equal(t, []string{
-		storage.CertPath(secretKey).FullPath(),
-		storage.CertPath(secretKey).FullPath() + ".rsa",
-	}, entries)
-	for _, entry := range entries {
-		require.FileExists(t, entry, "every crt-list entry must name a file that was written")
-	}
+			entries := readCrtList(t, crtList.Path)
+			require.Equal(t, []string{
+				storage.CertPath(secretKey).FullPath(),
+				storage.CertPath(secretKey).FullPath() + ".rsa",
+			}, entries)
+			for _, entry := range entries {
+				require.FileExists(t, entry, "every crt-list entry must name a file that was written")
+			}
 
-	// The same Secret without its bundle member: the crt-list drops the entry.
-	tlsOnly := testSecret(map[string][]byte{"tls.crt": tlsCert, "tls.key": tlsKey})
-	crtList = storage.NewCrtListData(listener, map[client.ObjectKey]*corev1.Secret{secretKey: tlsOnly})
-	require.NoError(t, storage.WriteCrtListOnDisk(crtList))
+			// The same Secret without its bundle member: the crt-list drops the entry.
+			tlsOnly := testSecret(map[string][]byte{"tls.crt": tlsCert, "tls.key": tlsKey})
+			crtList = storage.NewCrtListData(listener, map[client.ObjectKey]*corev1.Secret{secretKey: tlsOnly})
+			require.NoError(t, storage.WriteCrtListOnDisk(crtList))
 
-	entries = readCrtList(t, crtList.Path)
-	require.Equal(t, []string{storage.CertPath(secretKey).FullPath()}, entries)
-	for _, entry := range entries {
-		require.FileExists(t, entry)
+			entries = readCrtList(t, crtList.Path)
+			require.Equal(t, []string{storage.CertPath(secretKey).FullPath()}, entries)
+			for _, entry := range entries {
+				require.FileExists(t, entry)
+			}
+		})
 	}
 }
 
@@ -327,4 +326,112 @@ func readCrtList(t *testing.T, path futils.FilePath) []string {
 	}
 	slices.Sort(lines)
 	return lines
+}
+
+// The applier writes certificates and crt-lists, then deletes the ones the
+// configuration no longer declares. Both layouts must perform the full cycle.
+func TestCertificateDiskLifecycle(t *testing.T) {
+	tlsCert, tlsKey := testCertPEMs(t, "tls.example.com")
+	rsaCert, rsaKey := testCertPEMs(t, "rsa.example.com")
+
+	for name, storage := range certificateStorages(t) {
+		t.Run(name, func(t *testing.T) {
+			secretKey := client.ObjectKey{Namespace: "namespace1", Name: "secret1"}
+			secret := testSecret(map[string][]byte{
+				"tls.crt": tlsCert, "tls.key": tlsKey,
+				"rsa.crt": rsaCert, "rsa.key": rsaKey,
+			})
+
+			certData, err := storage.NewCertificateData(secret)
+			require.NoError(t, err)
+			require.Len(t, certData, 2)
+			for _, cert := range certData {
+				require.NoError(t, storage.WriteOnDisk(cert))
+				written, err := os.ReadFile(cert.Path.FullPath())
+				require.NoError(t, err)
+				require.Equal(t, cert.Data, written)
+			}
+
+			crtList := storage.NewCrtListData("listener1", map[client.ObjectKey]*corev1.Secret{secretKey: secret})
+			require.NoError(t, storage.WriteCrtListOnDisk(crtList))
+			require.Equal(t, []string{
+				storage.CertPath(secretKey).FullPath(),
+				storage.CertPath(secretKey).FullPath() + ".rsa",
+			}, readCrtList(t, crtList.Path))
+
+			require.NoError(t, storage.DeleteCrtListFromDisk(crtList))
+			require.NoFileExists(t, crtList.Path.FullPath())
+			require.NoError(t, storage.DeleteCrtListFromDisk(crtList), "deleting a missing crt-list is not an error")
+
+			for _, cert := range certData {
+				require.NoError(t, storage.DeleteFromDisk(cert))
+				require.NoFileExists(t, cert.Path.FullPath())
+				require.NoError(t, storage.DeleteFromDisk(cert), "deleting a missing cert is not an error")
+			}
+
+			require.NoError(t, storage.DeleteEmptyCertsDir())
+
+			certsBaseDir, certListBaseDir := storage.CertPath(secretKey).Dir, crtList.Path.Dir
+			if name == "default" {
+				certsBaseDir = filepath.Dir(filepath.Dir(certsBaseDir))
+			}
+			require.DirExists(t, certsBaseDir, "the certificates base directory is shared and must survive")
+			require.DirExists(t, certListBaseDir, "the crt-list base directory is shared and must survive")
+		})
+	}
+}
+
+// DeleteEmptyCertsDir prunes per-namespace directories only in the default
+// layout; the flat layout has none and leaves the base directory untouched.
+func TestDeleteEmptyCertsDir(t *testing.T) {
+	for name, storage := range certificateStorages(t) {
+		t.Run(name, func(t *testing.T) {
+			secretKey := client.ObjectKey{Namespace: "namespace1", Name: "secret1"}
+			certsBaseDir := storage.CertPath(secretKey).Dir
+			if name == "default" {
+				certsBaseDir = filepath.Dir(filepath.Dir(certsBaseDir))
+			}
+
+			emptyNamespaceDir := filepath.Join(certsBaseDir, "namespace1", "em")
+			require.NoError(t, os.MkdirAll(emptyNamespaceDir, 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(certsBaseDir, "empty-ns"), 0o755))
+
+			require.NoError(t, storage.DeleteEmptyCertsDir())
+
+			switch name {
+			case "default":
+				require.NoDirExists(t, filepath.Join(certsBaseDir, "empty-ns"),
+					"an empty namespace directory is pruned")
+			case "flat":
+				require.DirExists(t, filepath.Join(certsBaseDir, "empty-ns"),
+					"the flat layout does not prune directories")
+			}
+		})
+	}
+}
+
+// A new storage starts from empty base directories: stale files from a previous
+// run must not be left behind, and the directories themselves must exist.
+func TestCertificateStorageConstructorEmptiesDirs(t *testing.T) {
+	for _, structureType := range []StructureType{StructureTypeCertDefault, StructureTypeCertFlat} {
+		t.Run(string(structureType), func(t *testing.T) {
+			baseDir := t.TempDir()
+			certsDir := filepath.Join(baseDir, "certs")
+			certListDir := filepath.Join(baseDir, "crt-lists")
+			require.NoError(t, os.MkdirAll(certsDir, 0o755))
+			require.NoError(t, os.MkdirAll(certListDir, 0o755))
+			staleCert := filepath.Join(certsDir, "stale.pem")
+			staleList := filepath.Join(certListDir, "stale.list")
+			require.NoError(t, os.WriteFile(staleCert, []byte("stale"), 0o600))
+			require.NoError(t, os.WriteFile(staleList, []byte("stale"), 0o600))
+
+			_, err := NewCertificateStorage(testLogger(), structureType, testLinkID, certsDir, certListDir)
+			require.NoError(t, err)
+
+			require.DirExists(t, certsDir)
+			require.DirExists(t, certListDir)
+			require.NoFileExists(t, staleCert)
+			require.NoFileExists(t, staleList)
+		})
+	}
 }
