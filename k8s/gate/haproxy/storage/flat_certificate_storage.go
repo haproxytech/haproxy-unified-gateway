@@ -1,3 +1,16 @@
+// Copyright 2026 HAProxy Technologies LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//	http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 package storage
 
 import (
@@ -42,6 +55,8 @@ func NewFlatCertificateStorage(certsBaseDir string, certFileBaseDir string, logg
 		logger:          logger,
 		LinkID:          linkID,
 	}
+	emptyDir(logger, certsBaseDir)
+	emptyDir(logger, certFileBaseDir)
 	return &cs, nil
 }
 
@@ -52,22 +67,16 @@ func (f *FlatCertificateStorage) CertListPath(virtualListenerName string) futils
 	}
 }
 
-//revive:disable:unused-receiver
-func (f *FlatCertificateStorage) DeleteCrtListFromDisk(_ certificate.CrtListData) error {
-	// todo vgr: from a design pov, we should implement this function. and let the caller "take of" calling this method
-	// or not according to storeCertOnDisk flag. but for the moment is safer to test this storage to panic.
-	panic("DeleteCrtListFromDisk is not supported for this storage type")
+func (f *FlatCertificateStorage) DeleteCrtListFromDisk(crtListData certificate.CrtListData) error {
+	return deleteCrtListFromDisk(f.logger, crtListData)
 }
 
 func (f *FlatCertificateStorage) NewCrtListData(virtualListenerName string, secrets map[client.ObjectKey]*v1.Secret) certificate.CrtListData {
 	return newCrtListData(f, f.logger, virtualListenerName, secrets)
 }
 
-//revive:disable:unused-receiver
-func (f *FlatCertificateStorage) WriteCrtListOnDisk(_ certificate.CrtListData) error {
-	// todo vgr: from a design pov, we should implement this function. and let the caller "take of" calling this method
-	// or not according to storeCertOnDisk flag. but for the moment is safer to test this storage to panic.
-	panic("WriteCrtListOnDisk is not supported for this storage type")
+func (f *FlatCertificateStorage) WriteCrtListOnDisk(crtList certificate.CrtListData) error {
+	return writeCrtListOnDisk(f.logger, crtList)
 }
 
 func (f *FlatCertificateStorage) CertPath(secretKey client.ObjectKey) futils.FilePath {
@@ -91,23 +100,18 @@ func (f *FlatCertificateStorage) NewCertificateData(secret *v1.Secret) ([]certif
 	return certData, nil
 }
 
-//revive:disable:unused-receiver
-func (f *FlatCertificateStorage) WriteOnDisk(_ certificate.CertificateData) error {
-	// todo vgr: from a design pov, we should implement this function. and let the caller "take of" calling this method
-	// or not according to storeCertOnDisk flag. but for the moment is safer to test this storage to panic.
-	panic("WriteOnDisk is not supported for this storage type")
+func (f *FlatCertificateStorage) WriteOnDisk(certData certificate.CertificateData) error {
+	return writeCertOnDisk(f.logger, certData)
 }
 
-//revive:disable:unused-receiver
-func (f *FlatCertificateStorage) DeleteFromDisk(_ certificate.CertificateData) error {
-	// todo vgr: from a design pov, we should implement this function. and let the caller "take of" calling this method
-	// or not according to storeCertOnDisk flag. but for the moment is safer to test this storage to panic.
-	panic("DeleteFromDisk is not supported for this storage type")
+func (f *FlatCertificateStorage) DeleteFromDisk(certData certificate.CertificateData) error {
+	// Every file of the flat layout lives in the shared base directory: remove
+	// the file only, never the directory holding the other certificates.
+	return deleteCertFromDisk(f.logger, certData)
 }
 
-//revive:disable:unused-receiver
-func (f *FlatCertificateStorage) DeleteEmptyCertsDir() error {
-	// todo vgr: from a design pov, we should implement this function. and let the caller "take of" calling this method
-	// or not according to storeCertOnDisk flag. but for the moment is safer to test this storage to panic.
-	panic("DeleteEmptyCertsDir is not supported for this storage type")
+// DeleteEmptyCertsDir does nothing for the flat layout: certificates live
+// directly in CertsBaseDir, so there is no per-namespace subdirectory to prune.
+func (*FlatCertificateStorage) DeleteEmptyCertsDir() error {
+	return nil
 }

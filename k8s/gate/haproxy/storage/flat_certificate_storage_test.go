@@ -2,6 +2,7 @@ package storage
 
 import (
 	"log/slog"
+	"path/filepath"
 	"testing"
 
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
@@ -10,16 +11,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const (
-	testCertsBaseDir    = "/var/run/dataplaneapi/storage/certs"
-	testCertListBaseDir = "/var/run/dataplaneapi/storage/crt-lists"
-	testLinkID          = "link1"
-)
+const testLinkID = "link1"
 
 func newTestFlatCertificateStorage(t *testing.T) *FlatCertificateStorage {
 	t.Helper()
 
-	storage, err := NewFlatCertificateStorage(testCertsBaseDir, testCertListBaseDir, slog.Default(), testLinkID)
+	baseDir := t.TempDir()
+	storage, err := NewFlatCertificateStorage(
+		filepath.Join(baseDir, "certs"), filepath.Join(baseDir, "crt-lists"), slog.Default(), testLinkID,
+	)
 	require.NoError(t, err)
 	require.NotNil(t, storage)
 
@@ -41,7 +41,7 @@ func TestFlatCertificateStorageCertPath(t *testing.T) {
 			name:      "namespace 1 / secret 1",
 			secretKey: client.ObjectKey{Namespace: "namespace1", Name: "secret1"},
 			want: futils.FilePath{
-				Dir:      testCertsBaseDir,
+				Dir:      storage.CertsBaseDir,
 				FileName: "link1_namespace1_secret1.pem",
 			},
 		},
@@ -49,7 +49,7 @@ func TestFlatCertificateStorageCertPath(t *testing.T) {
 			name:      "namespace 1 / secret 2",
 			secretKey: client.ObjectKey{Namespace: "namespace1", Name: "secret2"},
 			want: futils.FilePath{
-				Dir:      testCertsBaseDir,
+				Dir:      storage.CertsBaseDir,
 				FileName: "link1_namespace1_secret2.pem",
 			},
 		},
@@ -57,7 +57,7 @@ func TestFlatCertificateStorageCertPath(t *testing.T) {
 			name:      "namespace 2 / secret 2",
 			secretKey: client.ObjectKey{Namespace: "namespace2", Name: "secret2"},
 			want: futils.FilePath{
-				Dir:      testCertsBaseDir,
+				Dir:      storage.CertsBaseDir,
 				FileName: "link1_namespace2_secret2.pem",
 			},
 		},
@@ -82,7 +82,7 @@ func TestFlatCertificateStorageCertListPath(t *testing.T) {
 			name:                "virtual listener name 1",
 			virtualListenerName: "listener1",
 			want: futils.FilePath{
-				Dir:      testCertListBaseDir,
+				Dir:      storage.CertListBaseDir,
 				FileName: "link1_listener1.list",
 			},
 		},
@@ -90,7 +90,7 @@ func TestFlatCertificateStorageCertListPath(t *testing.T) {
 			name:                "virtual listener name 2",
 			virtualListenerName: "listener2",
 			want: futils.FilePath{
-				Dir:      testCertListBaseDir,
+				Dir:      storage.CertListBaseDir,
 				FileName: "link1_listener2.list",
 			},
 		},
@@ -134,7 +134,7 @@ func TestFlatCertificateStorageNewCrtListData(t *testing.T) {
 				{Namespace: "namespace1", Name: "secret1"}: secret("namespace1", "secret1"),
 			},
 			wantContent: []string{
-				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret1.pem",
+				filepath.Join(storage.CertsBaseDir, "link1_namespace1_secret1.pem"),
 			},
 		},
 		{
@@ -146,9 +146,9 @@ func TestFlatCertificateStorageNewCrtListData(t *testing.T) {
 				{Namespace: "namespace1", Name: "secret1"}: secret("namespace1", "secret1"),
 			},
 			wantContent: []string{
-				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret1.pem",
-				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret2.pem",
-				"/var/run/dataplaneapi/storage/certs/link1_namespace2_secret1.pem",
+				filepath.Join(storage.CertsBaseDir, "link1_namespace1_secret1.pem"),
+				filepath.Join(storage.CertsBaseDir, "link1_namespace1_secret2.pem"),
+				filepath.Join(storage.CertsBaseDir, "link1_namespace2_secret1.pem"),
 			},
 		},
 		{
@@ -161,8 +161,8 @@ func TestFlatCertificateStorageNewCrtListData(t *testing.T) {
 				}},
 			},
 			wantContent: []string{
-				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret1.pem",
-				"/var/run/dataplaneapi/storage/certs/link1_namespace1_secret1.pem.rsa",
+				filepath.Join(storage.CertsBaseDir, "link1_namespace1_secret1.pem"),
+				filepath.Join(storage.CertsBaseDir, "link1_namespace1_secret1.pem.rsa"),
 			},
 		},
 	}

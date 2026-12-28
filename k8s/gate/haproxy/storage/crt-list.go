@@ -80,30 +80,37 @@ func writeCrtList(path string, entries []string) error {
 }
 
 func (c *CertificateStorageDefault) WriteCrtListOnDisk(crtList certificate.CrtListData) error {
+	return writeCrtListOnDisk(c.logger, crtList)
+}
+
+func (c *CertificateStorageDefault) DeleteCrtListFromDisk(crtListData certificate.CrtListData) error {
+	return deleteCrtListFromDisk(c.logger, crtListData)
+}
+
+func writeCrtListOnDisk(logger *slog.Logger, crtList certificate.CrtListData) error {
 	crtListFullPath := crtList.Path.FullPath()
 	if err := writeCrtList(crtListFullPath, crtList.Content); err != nil {
 		metrics.CrtListStorageOperations.WithLabelValues("write", "error").Inc()
-		c.logger.LogAttrs(context.Background(), slog.LevelError, "crt-list [not written]",
+		logger.LogAttrs(context.Background(), slog.LevelError, "crt-list [not written]",
 			slog.String("crt-list", crtListFullPath), logging.LogAttrError(err))
 		return err
 	}
 
 	metrics.CrtListStorageOperations.WithLabelValues("write", "ok").Inc()
-	c.logger.LogAttrs(
+	logger.LogAttrs(
 		context.Background(), slog.LevelInfo, "crt-list [written]",
 		slog.String("crt-list", crtListFullPath),
 	)
 	return nil
 }
 
-func (c *CertificateStorageDefault) DeleteCrtListFromDisk(crtListData certificate.CrtListData) error {
-	crtListFilePath := crtListData.Path
-	fullPath := crtListFilePath.FullPath()
+func deleteCrtListFromDisk(logger *slog.Logger, crtListData certificate.CrtListData) error {
+	fullPath := crtListData.Path.FullPath()
 
-	err := crtListFilePath.DeleteFromDisk()
+	err := crtListData.Path.DeleteFromDisk()
 	if err == nil {
 		metrics.CrtListStorageOperations.WithLabelValues("delete", "ok").Inc()
-		c.logger.LogAttrs(context.Background(), slog.LevelInfo, "crt-list [deleted]",
+		logger.LogAttrs(context.Background(), slog.LevelInfo, "crt-list [deleted]",
 			slog.String("crt-list", fullPath))
 		return nil
 	}
@@ -112,7 +119,7 @@ func (c *CertificateStorageDefault) DeleteCrtListFromDisk(crtListData certificat
 	}
 
 	metrics.CrtListStorageOperations.WithLabelValues("delete", "error").Inc()
-	c.logger.LogAttrs(context.Background(), slog.LevelError, "crt-list [not deleted] from disk",
+	logger.LogAttrs(context.Background(), slog.LevelError, "crt-list [not deleted] from disk",
 		slog.String("crt-list", fullPath),
 		logging.LogAttrError(err))
 	return err
