@@ -77,9 +77,11 @@ default controller's single service, which serves every Gateway.
 
 ### Sequential mode (default)
 
-`task conformance-run` runs the suite the way the per-Gateway CI does: the
-deployer gives each test Gateway its own controller, and the suite runs its
-tests one at a time.
+`task conformance-run` runs the `sequential` mode: the per-Gateway deployer
+gives each test Gateway its own controller, and the suite runs its tests one at
+a time. `MODE=sequential-flat-storage` selects flat map and certificate storage
+for that layout (see [conformance-modes.md](conformance-modes.md), which also
+covers the flat-storage image requirement).
 
 ```bash
 task kind-create
@@ -90,45 +92,35 @@ That's it. No extra setup needed.
 
 ### Shared mode (parallel tests)
 
-`task conformance-run-shared` runs one controller for every Gateway — the
-production model — and lets the suite's `Parallel`-marked tests overlap. It is
-HTTP only for now: TLS termination and passthrough still need the
+`task conformance-run-shared` runs the `shared` mode: one controller for every
+Gateway — the production model — and lets the suite's `Parallel`-marked tests
+overlap. It is HTTP only for now: TLS termination and passthrough still need the
 mixed-category port dispatch, so the TLS and TCP profiles are not enrolled.
+`MODE=shared-flat-storage` runs the same shared mode with flat storage.
 
 ```bash
 task conformance-run-shared
+task conformance-run-shared MODE=shared-flat-storage
 ```
 
 The shared data plane advertises one address for every Gateway, so
 `HTTPRouteMultipleGateways` cannot pass there: its two subtests dial that same
-address with the same request and expect different backends. The task skips it
-(the merged-data-plane implementations, Traefik and APISIX, skip it too); the
-sequential mode still runs it.
+address with the same request and expect different backends. The `shared` mode
+skips it (the merged-data-plane implementations, Traefik and APISIX, skip it
+too); the sequential modes still run it.
 
 The task also sets `GWAPI_COMPAT=1` on the default controller before starting
 the run. The per-Gateway deployer sets it on every controller it creates, but
 in this mode there is only the default one; without it the tests that expect
 `500` for a matched rule with no usable backend get `404`.
 
-The switches behind the task are ordinary environment variables:
-
-| Variable | Effect |
-|---|---|
-| `HUG_TEST_NO_DEPLOYER=1` | Keep the default controller instead of starting one per Gateway |
-| `HUG_TEST_PARALLEL=1` | Let the suite's `Parallel`-marked tests overlap |
-| `HUG_TEST_HTTP_ONLY=1` | Enroll only the `GATEWAY-HTTP` profile |
-
-The wrapper is equivalent to:
-
-```bash
-HUG_TEST_NO_DEPLOYER=1 HUG_TEST_PARALLEL=1 HUG_TEST_HTTP_ONLY=1 \
-CONFORMANCE_SKIP_TESTS=HTTPRouteMultipleGateways \
-task conformance-run
-```
+A mode is selected with `MODE=...` or `HUG_TEST_MODE=...`; see
+[conformance-modes.md](conformance-modes.md) for the mode table and the
+environment variables that override individual settings.
 
 `HUG_TEST_PARALLEL=1` on its own (parallel tests with the per-Gateway deployer)
 is not supported: cross-test pod churn fails the whole-namespace readiness
-checks. Local parallel runs use the shared task.
+checks. Local parallel runs use the shared mode.
 
 ### Running a single test
 
@@ -143,8 +135,8 @@ task conformance-run-shared CONFORMANCE_RUN_TEST="HTTPRouteServiceTypes"
 task conformance-run CONFORMANCE_SKIP_TESTS="HTTPRouteHeaderMatching,HTTPRouteInvalidBackendRefUnknownKind"
 ```
 
-The shared task always adds `HTTPRouteMultipleGateways` to the list; pass the
-raw command above if you need to run it there too.
+The shared mode adds `HTTPRouteMultipleGateways` to its forced skips; pass an
+explicit `CONFORMANCE_SKIP_TESTS` override if you need to run it there too.
 
 ---
 
@@ -169,16 +161,18 @@ The conformance report is the artifact implementations submit to the upstream
 | `CONFORMANCE_SKIP_TESTS` | _(unset)_ | Comma-separated list of test shortnames to skip |
 | `CONFORMANCE_REPORT_OUTPUT` | `conformance-report.yaml` | Path for the conformance report |
 | `HUG_GATEWAY_CLASS` | `haproxy` | GatewayClass name used in tests |
-| `HUG_TEST_LISTENERSET` | _(unset)_ | Set to `1` to declare `SupportListenerSet` and enroll the ListenerSet tests |
-| `HUG_TEST_NO_DEPLOYER` | _(unset)_ | Set to `1` to keep the default controller and skip the per-Gateway deployer (shared mode) |
-| `HUG_TEST_PARALLEL` | _(unset)_ | Set to `1` to let the suite's `Parallel`-marked tests overlap |
-| `HUG_TEST_HTTP_ONLY` | _(unset)_ | Set to `1` to enroll only the `GATEWAY-HTTP` profile; TLS and TCP tests self-skip |
+| `HUG_TEST_MODE` | `sequential` | Named test mode; see [conformance-modes.md](conformance-modes.md) |
+| `HUG_TEST_LISTENERSET` | _(mode)_ | Override: `1` declares `SupportListenerSet` and enrolls the ListenerSet tests |
+| `HUG_TEST_NO_DEPLOYER` | _(mode)_ | Override: `1` keeps the default controller and skips the per-Gateway deployer |
+| `HUG_TEST_PARALLEL` | _(mode)_ | Override: `1` lets the suite's `Parallel`-marked tests overlap |
+| `HUG_TEST_HTTP_ONLY` | _(mode)_ | Override: `1` enrolls only `GATEWAY-HTTP`; TLS and TCP tests self-skip |
+| `HUG_MAP_STORAGE_TYPE` / `HUG_CERT_STORAGE_TYPE` | _(mode)_ | Override: storage layout (`default`/`map-flat`, `default`/`cert-flat`) |
 | `CONFORMANCE_OUTPUT_DIR` | `conformance-runs/<timestamp>` | Directory a local run writes its three reports to, so a run never overwrites an earlier one |
 | `CONFORMANCE_TEST_TIMEOUT` | `60m` | `go test -timeout` for a local run. A campaign with the opt-in profiles can outlast it, and a timeout is reported as if every unfinished test had failed |
 
 ---
 
-## Conformance profiles
+## Gateway API conformance profiles
 
 | Profile | Status |
 |---|---|
@@ -186,8 +180,8 @@ The conformance report is the artifact implementations submit to the upstream
 | `GATEWAY-TLS` | Enabled by default |
 | `GATEWAY-TCP` | Enabled by default |
 
-Shared mode enrolls only `GATEWAY-HTTP` (`HUG_TEST_HTTP_ONLY=1`); the TLS and
-TCP tests then self-skip.
+The shared mode enrolls only `GATEWAY-HTTP`; the TLS and TCP tests then
+self-skip.
 
 ## Supported features declared
 
@@ -217,17 +211,16 @@ TCP tests then self-skip.
 - `SupportHTTPRouteRetryConnectionError` (Extended, in `GATEWAY-HTTP`)
 - `SupportTLSRoute` (from the `GATEWAY-TLS` profile)
 - `SupportTCPRoute` (from the `GATEWAY-TCP` profile)
-- `SupportListenerSet` when `HUG_TEST_LISTENERSET=1`
+- `SupportListenerSet` when the mode declares ListenerSet (the `sequential`,
+  `sequential-flat-storage`, `shared` and `shared-flat-storage` modes do)
 
 Extended features can be added to `test/conformance/conformance_test.go`
 as HUG gains support.
 
-The sequential pipeline conformance jobs set `HUG_TEST_LISTENERSET=1` (see
-`.gitlab/.conformance.yml`), so the ListenerSet tests run there and their result
-appears in the CI conformance report. The profiles need no switch in that mode:
-`GATEWAY-HTTP`, `GATEWAY-TLS` and `GATEWAY-TCP` are enrolled in the suite, so
-every sequential job runs them. The shared-mode job clears `HUG_TEST_LISTENERSET`
-and sets `HUG_TEST_HTTP_ONLY=1`.
+Every sequential mode enrolls `GATEWAY-HTTP`, `GATEWAY-TLS` and `GATEWAY-TCP`
+and declares ListenerSet, so the ListenerSet tests run and appear in the CI
+conformance report. The shared modes enroll only `GATEWAY-HTTP`. See
+[conformance-modes.md](conformance-modes.md).
 
 ---
 
