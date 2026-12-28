@@ -338,6 +338,36 @@ tests-shared-GW-API-{{.CI}}:
       - junit-report.xml
     reports:
       junit: junit-report.xml
+{{end -}}{{with last .}}
+tests-flat-storage-GW-API-{{.CI}}:
+  allow_failure: true
+  retry: 2
+  needs: []
+  rules:
+    - if: $CI_PROJECT_NAMESPACE == 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_TAG == null
+  stage: unit-tests
+  image:
+    name: $HAPROXY_REGISTRY_GO/haproxy-alpine:$HAPROXY_VERSION-go$GO_VERSION
+    entrypoint: [""]
+  tags:
+    - go
+  variables:
+    METRICS_SAMPLE_ENABLED: "0"
+  before_script:
+    - export PATH=$PATH:/root/go/bin
+  script:
+    - GWAPI_VERSION={{.Short}} task test-flat-storage PARALLEL=8
+  after_script:
+    - |
+      if [ "$CI_JOB_STATUS" == "failed" ]; then
+        go run ./cmd/conformance-notify || true
+      fi
+  artifacts:
+    when: always
+    paths:
+      - junit-report.xml
+    reports:
+      junit: junit-report.xml
 {{end -}}
 `
 

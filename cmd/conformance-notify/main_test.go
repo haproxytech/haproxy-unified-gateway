@@ -25,3 +25,9 @@ func TestFailureMessageNamesTheJobAndThePipeline(t *testing.T) {
 	assert.Contains(t, msg, "conformance-parallel-GW-API-1_7_0:1/1")
 	assert.Contains(t, msg, "https://gitlab.example/pipelines/1")
 }
+
+func TestFailureMessageIsNotConformanceSpecific(t *testing.T) {
+	msg := failureMessage("tests-flat-storage-GW-API-1_7_0", "https://gitlab.example/pipelines/42")
+
+	assert.NotContains(t, msg, "Conformance")
+}

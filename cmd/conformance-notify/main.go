@@ -27,7 +27,7 @@ import (
 
 // failureMessage names the job that failed and where to look.
 func failureMessage(job, pipelineURL string) string {
-	return fmt.Sprintf(":red_circle: Conformance run failed: %s - %s", job, pipelineURL)
+	return fmt.Sprintf(":red_circle: CI job failed: %s - %s", job, pipelineURL)
 }
 
 func main() {
