@@ -24,6 +24,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	rc "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/routes"
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/status"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
@@ -58,6 +60,33 @@ const (
 	interval              = time.Second * 1
 	TestMapThroughRuntime = true
 )
+
+// flatMapPathPattern matches the nested map path spelling in frontend
+// expectations so flat mode can rewrite "/maps/<frontend>/" to "/maps/<frontend>_".
+var flatMapPathPattern = regexp.MustCompile(`(/maps/[^/"\s]+)/`)
+
+// rewriteFlatMapPaths rewrites nested map paths in a frontend expectation to
+// the flat layout spelling: "/maps/<frontend>/" becomes "/maps/<frontend>_".
+func rewriteFlatMapPaths(yamlFile []byte) []byte {
+	return flatMapPathPattern.ReplaceAll(yamlFile, []byte("${1}_"))
+}
+
+// mapFilePath resolves a logical map file of a frontend in the suite's layout.
+func (b *BaseSuite) mapFilePath(frontendName, mapName string) string {
+	mapsBase := filepath.Join(b.test.HaproxyCfgDir, "maps")
+	return storage.MapPathForLayout(mapsBase, b.test.MapStorageType, frontendName, mapName)
+}
+
+// resolveMapFileRelativePath resolves a logical "<frontend>/<map>.map" path
+// (after port substitution) to its physical path in the suite's layout.
+func (b *BaseSuite) resolveMapFileRelativePath(mapFileRelativePath string) string {
+	actualRelativePath := utils.SubstitutePortsInString(mapFileRelativePath, b.test.PortMap)
+	frontendName, fileName, ok := strings.Cut(actualRelativePath, "/")
+	if !ok {
+		return filepath.Join(b.test.HaproxyCfgDir, "maps", actualRelativePath)
+	}
+	return b.mapFilePath(frontendName, fileName)
+}
 
 type BaseSuite struct {
 	suite.Suite
@@ -574,6 +603,9 @@ func (b *BaseSuite) FrontendFromManifest(manifestPath, manifestName string) *mod
 	b.Require().NoError(err)
 
 	yamlFile = utils.SubstitutePortsInContent(yamlFile, b.test.PortMap)
+	if b.test.MapStorageType == storage.StructureTypeMapsFlat {
+		yamlFile = rewriteFlatMapPaths(yamlFile)
+	}
 
 	var fe models.Frontend
 	err = yaml.Unmarshal(yamlFile, &fe)
@@ -650,8 +682,7 @@ func (b *BaseSuite) BackendFromManifest(manifestPath, manifestName string) *mode
 }
 
 func (b *BaseSuite) GetMapFileFrom(mapFileRelativePath string) ([]string, error) {
-	actualRelativePath := utils.SubstitutePortsInString(mapFileRelativePath, b.test.PortMap)
-	mapFile, err := os.ReadFile(filepath.Join(b.test.HaproxyCfgDir, "maps", actualRelativePath))
+	mapFile, err := os.ReadFile(b.resolveMapFileRelativePath(mapFileRelativePath))
 	if err != nil {
 		return nil, err
 	}
@@ -747,7 +778,7 @@ func (b *BaseSuite) check1MapContent(mapFileRelativePath, expectedMapPath, mapNa
 
 	// HAProxy writes maps under the actual (remapped) port name.
 	actualRelativePath := utils.SubstitutePortsInString(mapFileRelativePath, b.test.PortMap)
-	actualMapPath := filepath.Join(b.test.HaproxyCfgDir, "maps", actualRelativePath, mapName)
+	actualMapPath := b.mapFilePath(actualRelativePath, mapName)
 
 	actualContent, err := os.ReadFile(actualMapPath)
 	// If actual map doesn't exist, we treat it as empty string
@@ -1010,12 +1041,7 @@ func (b *BaseSuite) check1RuntimeMapContent(mapFileRelativePath, expectedMapPath
 
 	// Build runtime map path using the actual (remapped) port name.
 	actualRelativePath := utils.SubstitutePortsInString(mapFileRelativePath, b.test.PortMap)
-	runtimeMapPath := filepath.Join(
-		b.test.HaproxyCfgDir,
-		"maps",
-		actualRelativePath,
-		mapName,
-	)
+	runtimeMapPath := b.mapFilePath(actualRelativePath, mapName)
 
 	// Read map from runtime socket
 	actualString, err := readRuntimeMap(socketPath, runtimeMapPath)

@@ -329,7 +329,7 @@ local SCORE_REGEX = -1
 -- Each may be comma-separated. We score every candidate against the path maps;
 -- path specificity is primary (exact > longest prefix > regex), exact-host
 -- breaks ties over wildcard-host (Gateway API: same path, more specific host wins).
--- maps_dir: maps directory for this frontend (e.g. /usr/local/hug/maps/hug_http_80)
+-- maps_dir: map path prefix for this frontend (e.g. /usr/local/hug/maps/hug_http_80/ in nested layout, /usr/local/hug/maps/hug_http_80_ in flat layout)
 local HOST_EXACT, HOST_WILD = 2, 1
 
 local function find_route(txn, maps_dir)
@@ -339,9 +339,9 @@ local function find_route(txn, maps_dir)
 
     if lr_exact == "" and lr_wild == "" then return end
 
-    local exact_file  = maps_dir .. "/path_exact.map"
-    local prefix_file = maps_dir .. "/path_prefix.map"
-    local regex_file  = maps_dir .. "/path_regex.map"
+    local exact_file  = maps_dir .. "path_exact.map"
+    local prefix_file = maps_dir .. "path_prefix.map"
+    local regex_file  = maps_dir .. "path_regex.map"
 
     local now = now_s()
     local blr_parts  = {}

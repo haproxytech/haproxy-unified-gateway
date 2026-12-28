@@ -37,6 +37,11 @@ type mapFileLayout interface {
 	// pathForFile is fileFor for an already-named file, used to resolve a
 	// logical map key back to its on-disk path.
 	pathForFile(frontendName, fileName string) string
+	// logicalPath resolves a logical nested map file path
+	// (<frontend>/<file>) to this layout's physical path.
+	logicalPath(frontendName, fileName string) string
+	// pathPrefix returns the prefix Lua routing concatenates map names with.
+	pathPrefix(frontendName string) string
 	// ownerOf reports which frontend a base-directory entry belongs to.
 	ownerOf(entry fs.DirEntry) (frontendName string, ok bool)
 	// removeFrontend removes every on-disk map file of a frontend.
@@ -61,6 +66,14 @@ func (l *nestedLayout) bucket(frontendName string) string {
 
 func (l *nestedLayout) pathForFile(frontendName, fileName string) string {
 	return filepath.Join(l.baseDir, frontendName, fileName)
+}
+
+func (l *nestedLayout) logicalPath(frontendName, fileName string) string {
+	return filepath.Join(l.baseDir, frontendName, fileName)
+}
+
+func (l *nestedLayout) pathPrefix(frontendName string) string {
+	return filepath.Join(l.baseDir, frontendName) + string(filepath.Separator)
 }
 
 func (*nestedLayout) ownerOf(entry fs.DirEntry) (string, bool) {
@@ -104,6 +117,15 @@ func (*flatLayout) bucket(frontendName string) string {
 
 func (l *flatLayout) pathForFile(_, fileName string) string {
 	return filepath.Join(l.baseDir, fileName)
+}
+
+func (l *flatLayout) logicalPath(frontendName, fileName string) string {
+	mapType := strings.TrimSuffix(fileName, ".map")
+	return filepath.Join(l.baseDir, getMapFileName(frontendName, mapType))
+}
+
+func (l *flatLayout) pathPrefix(frontendName string) string {
+	return filepath.Join(l.baseDir, frontendName) + "_"
 }
 
 func (*flatLayout) ownerOf(entry fs.DirEntry) (string, bool) {

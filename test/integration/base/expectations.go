@@ -20,9 +20,11 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/haproxytech/client-native/v6/models"
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"sigs.k8s.io/yaml"
 )
@@ -76,7 +78,17 @@ func (b *BaseSuite) readExpectationFile(yamlPath string) []byte {
 // cfgPath resolves a path recorded in an expectation relative to the HAProxy
 // configuration directory of the run.
 func (b *BaseSuite) cfgPath(relativePath string) string {
-	return path.Join(b.test.HaproxyCfgDir, utils.SubstitutePortsInString(relativePath, b.test.PortMap))
+	relativePath = utils.SubstitutePortsInString(relativePath, b.test.PortMap)
+	if b.test.CertStorageType == storage.StructureTypeCertFlat {
+		if rest, ok := strings.CutPrefix(relativePath, "certs/"); ok {
+			// Expectation paths stay logical: certs/<namespace>/<prefix>/<file>.
+			// Flat storage drops the directory part and keeps the file name.
+			if parts := strings.SplitN(rest, "/", 3); len(parts) == 3 {
+				relativePath = path.Join("certs", parts[2])
+			}
+		}
+	}
+	return path.Join(b.test.HaproxyCfgDir, relativePath)
 }
 
 // YamlToCertificates reads the certificates an expectation lists, with their

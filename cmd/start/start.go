@@ -19,11 +19,9 @@ import (
 	gateconfig "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/constants"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
-	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/logging"
 	opt "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options"
-
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -64,6 +62,7 @@ func SetupGateConfig(hugConfig hugconfig.HUGConfig) (gateconfig.GateConfigOption
 		panic(err)
 	}
 	portUnavailabilityReasons := hugConfig.PortUnavailabilityReasons(statsFrontendPorts)
+	storageTypes := storageLayouts()
 	opts := gateconfig.GateConfigOptions{
 		opt.KubeConfig(kubeconfig),
 		opt.ControllerConfCRD(types.NamespacedName{
@@ -91,9 +90,9 @@ func SetupGateConfig(hugConfig hugconfig.HUGConfig) (gateconfig.GateConfigOption
 		opt.DefaultsSectionName(constants.DefaultsSectionName),
 		opt.RuntimeUpdate(gateconfig.DefaultWaitForRuntimeTimeout), // Send commands through runtime in Gate library
 		opt.StoreCertificateOnDisk(true),                           // Store the certificates on disk
-		opt.CertStorageType(storage.StructureTypeCertDefault),      // use the sub folder layout to stores certs
+		opt.CertStorageType(storageTypes.Certs),                    // selected certificate layout
 		opt.StoreMapsOnDisk(true),                                  // Store the maps on disk
-		opt.MapStorageType(storage.StructureTypeMapsDefault),       // use the sub folder layout to stores maps
+		opt.MapStorageType(storageTypes.Maps),                      // selected map layout
 		opt.GatewayNsName(types.NamespacedName{
 			Namespace: hugConfig.GatewayNsName.Namespace,
 			Name:      hugConfig.GatewayNsName.Name,

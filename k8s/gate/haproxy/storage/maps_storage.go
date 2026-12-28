@@ -103,6 +103,10 @@ func (m *mapsStorage) MapFilePath(frontendName, fileName string) string {
 	return m.layout.pathForFile(frontendName, fileName)
 }
 
+func (m *mapsStorage) MapPathPrefix(frontendName string) string {
+	return m.layout.pathPrefix(frontendName)
+}
+
 func (m *mapsStorage) ProcessMapFiles() {
 	for _, mapFilesInBucket := range m.mapFiles {
 		for _, mapFile := range mapFilesInBucket {

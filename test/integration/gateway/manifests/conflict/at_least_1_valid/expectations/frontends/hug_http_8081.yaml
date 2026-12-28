@@ -169,7 +169,7 @@ http_request_rule_list:
 - cond: if
   cond_test: '!fast_path'
   lua_action: find_route
-  lua_params: /tmp/hug/e2e-tests-gateway/maps/hug_http_8081
+  lua_params: /tmp/hug/e2e-tests-gateway/maps/hug_http_8081/
   metadata:
     hug: 'lua find_route: multi-candidate scoring + path map lookup'
   type: lua

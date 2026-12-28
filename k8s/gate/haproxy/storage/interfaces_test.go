@@ -55,6 +55,8 @@ func (readOnlyMapsStorage) GetMaps() map[string]map[string]*maps.MapFileState { 
 
 func (readOnlyMapsStorage) ProcessMapFiles() {}
 
+func (readOnlyMapsStorage) MapPathPrefix(string) string { return "" }
+
 var _ MapsStorage = readOnlyMapsStorage{}
 
 // readOnlyCertificateStorage implements only the certificate model operations

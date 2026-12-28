@@ -229,7 +229,7 @@ func (b *HaproxyConfMgrImpl) newFrontend(vListenerName string, vListener *tree.V
 			pathExactMap.Path.FullPath(),
 			pathPrefixMap.Path.FullPath(),
 			pathRegexMap.Path.FullPath(),
-			pathExactMap.Path.Dir,
+			b.params.mapsStorage.MapPathPrefix(frontendName),
 		)
 		backendSwitchingRules = []*models.BackendSwitchingRule{
 			{
@@ -333,7 +333,7 @@ func (b *HaproxyConfMgrImpl) deleteFrontendForVirtualListener(virtualListenerNam
 func httpFrontendRules(
 	listenerExactMatch, listenerWildcardMatch,
 	listenerRouteExactMatch, listenerRouteWildcardMatch,
-	pathExactMap, pathPrefixMap, pathRegexMap, mapsDir string,
+	pathExactMap, pathPrefixMap, pathRegexMap, mapsPrefix string,
 ) ([]*models.HTTPRequestRule, []*models.ACL) {
 	httpRules := []*models.HTTPRequestRule{
 		{ // http-request set-var(txn.path) path
@@ -490,10 +490,10 @@ func httpFrontendRules(
 		// Multi-candidate fallback: find_route loops over every candidate
 		// from both sources, appends txn.path, and picks the best match.
 		{
-			// http-request lua.find_route <maps_dir> if !fast_path
+			// http-request lua.find_route <maps_prefix> if !fast_path
 			Type:      "lua",
 			LuaAction: "find_route",
-			LuaParams: mapsDir,
+			LuaParams: mapsPrefix,
 			Cond:      "if",
 			CondTest:  "!fast_path",
 			Metadata:  map[string]any{"hug": "lua find_route: multi-candidate scoring + path map lookup"},
