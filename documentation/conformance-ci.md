@@ -135,6 +135,7 @@ Environment variables forwarded from the CI job (via the Job spec):
 
 | Variable | Purpose |
 |---|---|
+| `HUG_TEST_MODE` | Named conformance test mode (see [conformance-modes.md](conformance-modes.md)) |
 | `CONFORMANCE_RUN_TEST` | Run only a specific test by name |
 | `CONFORMANCE_SKIP_TESTS` | Comma-separated list of tests to skip |
 
@@ -201,26 +202,39 @@ Because every shard report is partial, only the nightly and the release
 (`conformance-publish`) jobs run the whole suite; they are not sharded. The trigger
 job keeps the unsuffixed name, so a green MR still means every shard passed.
 
+### The flat-storage run (nightly)
+
+The nightly child pipeline also renders `conformance-flat-storage-GW-API-1_7_0`: six
+per-Gateway shards labelled `flat-storage`, using the
+`sequential-flat-storage` mode. That mode sets `HUG_MAP_STORAGE_TYPE=map-flat`
+and `HUG_CERT_STORAGE_TYPE=cert-flat`; the conformance harness forwards both
+variables to the per-Gateway controller Deployments, and `cmd/start` selects
+the storage layouts from them only in a `teststorage`-tagged build (the CI
+controller image is built with `BUILD_TAGS=teststorage`; production builds
+ignore the variables). The set is `allow_failure: true` and posts to Slack on
+shard failure; it does not set `report`, so it stays out of the default
+report diff (the report job only merges the unlabelled numbered shards).
+
 ### The shared-mode run (nightly)
 
-The nightly child pipeline also renders one `conformance-parallel-GW-API-1_7_0`
-job: one controller serves every Gateway and the suite's `Parallel` tests
-overlap, HTTP only until the TLS port dispatch lands. It is one shard on purpose
+The nightly child pipeline also renders `conformance-parallel-GW-API-1_7_0`
+and `conformance-parallel-flat-storage-GW-API-1_7_0`: one controller serves
+every Gateway and the suite's `Parallel` tests overlap, HTTP only until the
+TLS port dispatch lands. They are one shard on purpose
 — the point is overlap inside one data plane, not spreading tests across
-clusters. It does not gate merge requests: the set is `schedule_nightly`,
-`allow_failure: true`, and posts a Slack message when its job fails
+clusters. They do not gate merge requests: the sets are `schedule_nightly`,
+`allow_failure: true`, and post a Slack message when a job fails
 (`notify_on_failure`, which makes the shared `after_script` call
 `cmd/conformance-notify` with the job name and pipeline URL). It writes its
 results under the `parallel` label, so they cannot collide with the numbered
 per-Gateway shards, and the nightly JUnit merge only takes the numbered files.
 
-The job set declares its harness mode as job variables (`HUG_TEST_NO_DEPLOYER`,
-`HUG_TEST_PARALLEL`, `HUG_TEST_HTTP_ONLY`) and inherits the ListenerSet
-enrolment (`HUG_TEST_LISTENERSET=1`) from the shard body like the sequential
-sets; `conformance-run-job` passes them through the in-cluster Job, and the test
-binary reads them. The set also forces `skip_tests: [HTTPRouteMultipleGateways]`:
-with one shared address its two subtests are indistinguishable. The per-Gateway
-shards still run that test.
+The job set selects the `shared` mode (`mode: shared`): the mode turns off the
+deployer, enables parallel tests, enrolls only `GATEWAY-HTTP`, declares
+ListenerSet, and forces `HTTPRouteMultipleGateways` to be skipped because with
+one shared address its two subtests are indistinguishable. The per-Gateway
+shards still run that test. `conformance-run-job` forwards `HUG_TEST_MODE`
+through the in-cluster Job, and the test binary resolves the mode.
 
 Shared mode has no deployer to create controller pods, so the default controller
 from `example/deploy/hug-conformance-ci/controller.yaml` serves every Gateway.
@@ -298,7 +312,8 @@ regardless of whether the job succeeded or failed.
 The shard number keeps the files apart, so the report job can collect every shard's
 JUnit from one directory. They are written to `${CI_PROJECT_DIR}` and declared under
 `artifacts.paths`, so they are uploaded even when the job fails (`when: always`).
-The nightly shared-mode job writes the same three files under `<shard>` = `parallel`;
+The nightly shared-mode jobs write the same three files under `<shard>` =
+`parallel` and `parallel-flat-storage`;
 shard numbers restart at 1 per set, and a label is what keeps the two sets' files
 apart.
 
@@ -314,7 +329,7 @@ shared-mode files are deliberately not merged into it.
 |---|---|---|
 | Merge request | six per-Gateway shards, fail closed | partial, one per shard |
 | Push to a branch | six per-Gateway shards, fail closed | partial, one per shard |
-| Nightly schedule | six per-Gateway shards, `allow_failure: true`, plus the shared-mode job (non-blocking, Slack on failure) | merged JUnit, then the diff; one shared-mode report |
+| Nightly schedule | six per-Gateway shards on default storage, six flat-storage shards, plus the shared-mode job and its flat-storage counterpart (non-blocking, Slack on failure) | merged JUnit of the default shards, then the diff; one shared-mode report |
 | Tag `v*` | `conformance-publish` only | one complete report |
 
 Each pipeline source has exactly one owner, so the suite is not run twice for the
