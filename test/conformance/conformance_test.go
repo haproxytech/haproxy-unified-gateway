@@ -90,6 +90,10 @@ func controllerImageFromEnv() string {
 }
 
 func TestConformance(t *testing.T) {
+	mode, err := resolveTestMode()
+	require.NoError(t, err, "resolving conformance mode")
+	fmt.Fprintf(os.Stderr, "conformance: mode %s\n", mode.Name)
+
 	fmt.Fprintln(os.Stderr, "conformance: test starting")
 	log.SetLogger(zap.New(zap.WriteTo(os.Stderr), zap.UseDevMode(true)))
 
@@ -170,6 +174,8 @@ func TestConformance(t *testing.T) {
 		GatewayClassName: gwClassName,
 		WatchNamespaces:  []string{"gateway-conformance-infra", "haproxy-unified-gateway"},
 		ServiceType:      corev1.ServiceType(hugSvcType),
+		MapStorageType:   string(mode.Storage.Maps),
+		CertStorageType:  string(mode.Storage.Certs),
 	})
 	require.NoError(t, err, "starting gateway deployer")
 	fmt.Fprintln(os.Stderr, "conformance: deployer started, waiting for scale-down signal")

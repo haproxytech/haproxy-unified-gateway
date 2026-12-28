@@ -43,6 +43,7 @@ tasks:
       # Forwarded to conformance-deploy-ci: task-local vars do not reach the
       # tasks a task calls, so the image tag must be named at every level.
       HUG_CONTROLLER_IMAGE_TAG: '{{default "latest" .HUG_CONTROLLER_IMAGE_TAG}}'
+      MODE: '{{default "sequential" (default (env "HUG_TEST_MODE") .MODE)}}'
     cmds:
       - task: kind-create-cluster
         vars:
@@ -58,6 +59,7 @@ tasks:
       - task: conformance-deploy-ci
         vars:
           HUG_CONTROLLER_IMAGE_TAG: "{{.HUG_CONTROLLER_IMAGE_TAG}}"
+          MODE: '{{.MODE}}'
       # Run the routing fix here
       - task: conformance-setup-routing-ci
 
@@ -70,6 +72,7 @@ tasks:
       kubectl: "{{.TMP}}/kubectl/{{.KUBECTL_VERSION}}/kubectl"
       CLUSTER_NAME: '{{ default "dev-controller" .CLUSTER_NAME }}'
       HUG_CONTROLLER_IMAGE_TAG: '{{default "latest" .HUG_CONTROLLER_IMAGE_TAG}}'
+      MODE: '{{default "sequential" (default (env "HUG_TEST_MODE") .MODE)}}'
     cmds:
       # Load images into Kind (HUG + conformance test images)
       - cmd: $(check-go-tool {{.KIND}}) load docker-image haproxytech/haproxy-unified-gateway:{{.HUG_CONTROLLER_IMAGE_TAG}} --name={{.CLUSTER_NAME}}
@@ -94,7 +97,16 @@ tasks:
       - |
         sed -e "s|haproxytech/haproxy-unified-gateway:latest|haproxytech/haproxy-unified-gateway:{{.HUG_CONTROLLER_IMAGE_TAG}}|g" \
           {{.CONFIG_DIR}}/hug-conformance-ci/controller.yaml | /{{.kubectl}} apply -f -
+      - |
+        case "{{.MODE}}" in
+          *flat-storage*) MAP_STORAGE_TYPE=map-flat; CERT_STORAGE_TYPE=cert-flat ;;
+          *) MAP_STORAGE_TYPE=default; CERT_STORAGE_TYPE=default ;;
+        esac
+        /{{.kubectl}} set env deployment/haproxy-unified-gateway -n haproxy-unified-gateway \
+          HUG_MAP_STORAGE_TYPE="$MAP_STORAGE_TYPE" \
+          HUG_CERT_STORAGE_TYPE="$CERT_STORAGE_TYPE"
       # Wait for controller
+      - /{{.kubectl}} rollout status deployment/haproxy-unified-gateway -n haproxy-unified-gateway --timeout=120s
       - /{{.kubectl}} wait --for=create --for=condition=ready --timeout=120s pod -l run=haproxy-unified-gateway -n haproxy-unified-gateway
       # Create GatewayClass for conformance
       - /{{.kubectl}} apply -f test/conformance/manifests/gatewayclass.yaml
@@ -176,8 +188,12 @@ tasks:
       HUG_SERVICE_TYPE: '{{default "ClusterIP" .HUG_SERVICE_TYPE}}'
       HUG_IMPLEMENTATION_VERSION: '{{default "" .HUG_IMPLEMENTATION_VERSION}}'
       HUG_CONTROLLER_IMAGE_TAG: '{{default "latest" .HUG_CONTROLLER_IMAGE_TAG}}'
+      MODE: '{{default "sequential" (default (env "HUG_TEST_MODE") .MODE)}}'
     cmds:
       - |
+        MODE="{{.MODE}}"
+        [ -n "$MODE" ] || MODE="${HUG_TEST_MODE:-sequential}"
+        echo "Conformance mode: $MODE"
         # 1. Apply the job
         sed \
           -e "s|\${CONFORMANCE_RUN_TEST}|{{.CONFORMANCE_RUN_TEST}}|g" \
@@ -185,6 +201,7 @@ tasks:
           -e "s|\${HUG_SERVICE_TYPE}|{{.HUG_SERVICE_TYPE}}|g" \
           -e "s|\${HUG_IMPLEMENTATION_VERSION}|{{.HUG_IMPLEMENTATION_VERSION}}|g" \
           -e "s|\${HUG_CONTROLLER_IMAGE_TAG}|{{.HUG_CONTROLLER_IMAGE_TAG}}|g" \
+          -e "s|\${HUG_TEST_MODE}|${MODE}|g" \
           example/deploy/hug-conformance-ci/conformance-job.yaml | /{{.kubectl}} apply -f -
 
         # 2. Wait for success OR failure (Timeout after 90m)
@@ -555,9 +572,17 @@ tasks:
       CONFORMANCE_RUN_TEST: '{{default "" .CONFORMANCE_RUN_TEST}}'
       CONFORMANCE_SKIP_TESTS: '{{default "" .CONFORMANCE_SKIP_TESTS}}'
       SEQUENTIAL: '{{default "false" .SEQUENTIAL}}'
+      # Harness mode selecting the storage layout (see
+      # test/conformance/modes_config_test.go). HUG_*_STORAGE_TYPE env vars
+      # override fields of the mode.
+      MODE: '{{default "sequential" (default (env "HUG_TEST_MODE") .MODE)}}'
     cmds:
       - |
+        MODE="{{.MODE}}"
+        [ -n "$MODE" ] || MODE="${HUG_TEST_MODE:-sequential}"
+        echo "Conformance mode: $MODE"
         if CONFORMANCE_REPORT_OUTPUT={{.CONFORMANCE_REPORT_OUTPUT}} \
+          HUG_TEST_MODE="$MODE" \
           $(check-go-tool {{.GOTESTSUM}}) \
             --format-icons=hivis \
             --format={{.FORMAT}} \

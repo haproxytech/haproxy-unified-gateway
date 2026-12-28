@@ -61,9 +61,11 @@ tasks:
     desc: ""
     internal: true
     dir: cmd/controller
+    vars:
+      BUILD_TAGS: '{{default "" .BUILD_TAGS}}'
     cmds:
       - task generate-gwapi
-      - CGO_ENABLED=0 go build -buildvcs=true -o ../../build/kubernetes-controller .
+      - CGO_ENABLED=0 go build -buildvcs=true -tags="{{.BUILD_TAGS}}" -o ../../build/kubernetes-controller .
 
   k0s-build-controller-image-dev:
     #internal: true
@@ -83,8 +85,10 @@ tasks:
       - task: k0s-controller-build
     status:
       - task check-if-gitlab-env # check if we are in gitlab CI, if we are skip this task
+    vars:
+      BUILD_TAGS: '{{default "" .BUILD_TAGS}}'
     cmds:
-      - docker build -t haproxytech/haproxy-unified-gateway -f build/Dockerfile .
+      - docker build --build-arg BUILD_TAGS="{{.BUILD_TAGS}}" -t haproxytech/haproxy-unified-gateway -f build/Dockerfile .
       - rm build/kubernetes-controller
 
   k0s-build-echo-image:
