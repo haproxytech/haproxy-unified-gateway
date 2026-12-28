@@ -34,6 +34,7 @@ func TestLoadManifestReadsJobSets(t *testing.T) {
 jobs:
   - name: conformance-MR-GW-API-1_7_0
     stage: conformance-tests
+    mode: sequential
     when: mr_or_push
     shards: 6
 `))
@@ -47,6 +48,7 @@ func TestLoadManifestReadsSetEnvAndForcedSkips(t *testing.T) {
 jobs:
   - name: conformance-parallel-GW-API-1_7_0
     stage: conformance-tests
+    mode: shared
     when: schedule_nightly
     shards: 1
     shard_label: parallel
@@ -58,6 +60,7 @@ jobs:
 `))
 	require.NoError(t, err)
 	require.Len(t, manifest.Jobs, 1)
+	assert.Equal(t, "shared", manifest.Jobs[0].Mode)
 	assert.Equal(t, map[string]string{"HUG_TEST_NO_DEPLOYER": "1"}, manifest.Jobs[0].Env)
 	assert.Equal(t, []string{"HTTPRouteMultipleGateways"}, manifest.Jobs[0].SkipTests)
 	assert.Equal(t, "parallel", manifest.Jobs[0].ShardLabel)
@@ -66,14 +69,15 @@ jobs:
 
 func TestLoadManifestRejectsWhatCannotBeRendered(t *testing.T) {
 	for name, body := range map[string]string{
-		"no name":          "jobs:\n  - stage: s\n    when: mr_or_push\n    shards: 2\n",
-		"no stage":         "jobs:\n  - name: j\n    when: mr_or_push\n    shards: 2\n",
-		"no shards":        "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 0\n",
-		"unknown when":     "jobs:\n  - name: j\n    stage: s\n    when: schedule\n    shards: 2\n",
-		"missing when":     "jobs:\n  - name: j\n    stage: s\n    shards: 2\n",
-		"empty env key":    "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 1\n    env:\n      \"\": x\n",
-		"bad shard label":  "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 1\n    shard_label: Parallel Run\n",
-		"label with slash": "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 1\n    shard_label: a/b\n",
+		"no name":          "jobs:\n  - mode: p\n    stage: s\n    when: mr_or_push\n    shards: 2\n",
+		"no stage":         "jobs:\n  - name: j\n    mode: p\n    when: mr_or_push\n    shards: 2\n",
+		"no mode":          "jobs:\n  - name: j\n    stage: s\n    when: mr_or_push\n    shards: 2\n",
+		"no shards":        "jobs:\n  - name: j\n    mode: p\n    stage: s\n    when: mr_or_push\n    shards: 0\n",
+		"unknown when":     "jobs:\n  - name: j\n    mode: p\n    stage: s\n    when: schedule\n    shards: 2\n",
+		"missing when":     "jobs:\n  - name: j\n    mode: p\n    stage: s\n    shards: 2\n",
+		"empty env key":    "jobs:\n  - name: j\n    mode: p\n    stage: s\n    when: mr_or_push\n    shards: 1\n    env:\n      \"\": x\n",
+		"bad shard label":  "jobs:\n  - name: j\n    mode: p\n    stage: s\n    when: mr_or_push\n    shards: 1\n    shard_label: Parallel Run\n",
+		"label with slash": "jobs:\n  - name: j\n    mode: p\n    stage: s\n    when: mr_or_push\n    shards: 1\n    shard_label: a/b\n",
 		"broken yaml":      "jobs: [",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -93,6 +97,7 @@ func TestSelectedJobsSplitsOnPipelineSource(t *testing.T) {
 func TestNightlyJobRunsOnlyForTheNightlySchedule(t *testing.T) {
 	manifest := Manifest{Jobs: []JobSet{{
 		Name:   "conformance-GW-API-1_7_0",
+		Mode:   "sequential",
 		Stage:  "conformance-tests",
 		When:   whenScheduleNightly,
 		Shards: 2,
@@ -113,11 +118,13 @@ func TestLoadManifestRejectsTwoReportSets(t *testing.T) {
 	_, err := loadManifest(writeManifest(t, `
 jobs:
   - name: conformance-MR-GW-API-1_7_0
+    mode: sequential
     stage: conformance-tests
     when: mr_or_push
     shards: 6
     report: true
   - name: conformance-GW-API-1_7_0
+    mode: sequential
     stage: conformance-tests
     when: schedule_nightly
     shards: 6

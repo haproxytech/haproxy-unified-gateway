@@ -43,6 +43,7 @@ tasks:
       # Forwarded to conformance-deploy-ci: task-local vars do not reach the
       # tasks a task calls, so the image tag must be named at every level.
       HUG_CONTROLLER_IMAGE_TAG: '{{default "latest" .HUG_CONTROLLER_IMAGE_TAG}}'
+      MODE: '{{default "sequential" (default (env "HUG_TEST_MODE") .MODE)}}'
     cmds:
       - task: kind-create-cluster
         vars:
@@ -58,6 +59,7 @@ tasks:
       - task: conformance-deploy-ci
         vars:
           HUG_CONTROLLER_IMAGE_TAG: "{{.HUG_CONTROLLER_IMAGE_TAG}}"
+          MODE: '{{.MODE}}'
       # Run the routing fix here
       - task: conformance-setup-routing-ci
 
@@ -70,6 +72,7 @@ tasks:
       kubectl: "{{.TMP}}/kubectl/{{.KUBECTL_VERSION}}/kubectl"
       CLUSTER_NAME: '{{ default "dev-controller" .CLUSTER_NAME }}'
       HUG_CONTROLLER_IMAGE_TAG: '{{default "latest" .HUG_CONTROLLER_IMAGE_TAG}}'
+      MODE: '{{default "sequential" (default (env "HUG_TEST_MODE") .MODE)}}'
     cmds:
       # Load images into Kind (HUG + conformance test images)
       - cmd: $(check-go-tool {{.KIND}}) load docker-image haproxytech/haproxy-unified-gateway:{{.HUG_CONTROLLER_IMAGE_TAG}} --name={{.CLUSTER_NAME}}
@@ -94,7 +97,16 @@ tasks:
       - |
         sed -e "s|haproxytech/haproxy-unified-gateway:latest|haproxytech/haproxy-unified-gateway:{{.HUG_CONTROLLER_IMAGE_TAG}}|g" \
           {{.CONFIG_DIR}}/hug-conformance-ci/controller.yaml | /{{.kubectl}} apply -f -
+      - |
+        case "{{.MODE}}" in
+          *flat-storage*) MAP_STORAGE_TYPE=map-flat; CERT_STORAGE_TYPE=cert-flat ;;
+          *) MAP_STORAGE_TYPE=default; CERT_STORAGE_TYPE=default ;;
+        esac
+        /{{.kubectl}} set env deployment/haproxy-unified-gateway -n haproxy-unified-gateway \
+          HUG_MAP_STORAGE_TYPE="$MAP_STORAGE_TYPE" \
+          HUG_CERT_STORAGE_TYPE="$CERT_STORAGE_TYPE"
       # Wait for controller
+      - /{{.kubectl}} rollout status deployment/haproxy-unified-gateway -n haproxy-unified-gateway --timeout=120s
       - /{{.kubectl}} wait --for=create --for=condition=ready --timeout=120s pod -l run=haproxy-unified-gateway -n haproxy-unified-gateway
       # Create GatewayClass for conformance
       - /{{.kubectl}} apply -f test/conformance/manifests/gatewayclass.yaml
@@ -175,12 +187,12 @@ tasks:
       HUG_SERVICE_TYPE: '{{default "ClusterIP" .HUG_SERVICE_TYPE}}'
       HUG_IMPLEMENTATION_VERSION: '{{default "" .HUG_IMPLEMENTATION_VERSION}}'
       HUG_CONTROLLER_IMAGE_TAG: '{{default "latest" .HUG_CONTROLLER_IMAGE_TAG}}'
-      HUG_TEST_LISTENERSET: '{{default "" .HUG_TEST_LISTENERSET}}'
-      HUG_TEST_NO_DEPLOYER: '{{default "" .HUG_TEST_NO_DEPLOYER}}'
-      HUG_TEST_PARALLEL: '{{default "" .HUG_TEST_PARALLEL}}'
-      HUG_TEST_HTTP_ONLY: '{{default "" .HUG_TEST_HTTP_ONLY}}'
+      MODE: '{{default "sequential" (default (env "HUG_TEST_MODE") .MODE)}}'
     cmds:
       - |
+        MODE="{{.MODE}}"
+        [ -n "$MODE" ] || MODE="${HUG_TEST_MODE:-sequential}"
+        echo "Conformance mode: $MODE"
         # 1. Apply the job
         sed \
           -e "s|\${CONFORMANCE_RUN_TEST}|{{.CONFORMANCE_RUN_TEST}}|g" \
@@ -188,10 +200,7 @@ tasks:
           -e "s|\${HUG_SERVICE_TYPE}|{{.HUG_SERVICE_TYPE}}|g" \
           -e "s|\${HUG_IMPLEMENTATION_VERSION}|{{.HUG_IMPLEMENTATION_VERSION}}|g" \
           -e "s|\${HUG_CONTROLLER_IMAGE_TAG}|{{.HUG_CONTROLLER_IMAGE_TAG}}|g" \
-          -e "s|\${HUG_TEST_LISTENERSET}|{{.HUG_TEST_LISTENERSET}}|g" \
-          -e "s|\${HUG_TEST_NO_DEPLOYER}|{{.HUG_TEST_NO_DEPLOYER}}|g" \
-          -e "s|\${HUG_TEST_PARALLEL}|{{.HUG_TEST_PARALLEL}}|g" \
-          -e "s|\${HUG_TEST_HTTP_ONLY}|{{.HUG_TEST_HTTP_ONLY}}|g" \
+          -e "s|\${HUG_TEST_MODE}|${MODE}|g" \
           example/deploy/hug-conformance-ci/conformance-job.yaml | /{{.kubectl}} apply -f -
 
         # 2. Wait for success OR failure (Timeout after 90m)
@@ -566,11 +575,11 @@ tasks:
       # before any traffic scenario. One deadline for the whole set; the error
       # includes their Services so a dead local LoadBalancer provider is visible.
       CONFORMANCE_GATEWAY_ADDRESS_TIMEOUT: '{{default "60s" .CONFORMANCE_GATEWAY_ADDRESS_TIMEOUT}}'
-      # Harness modes, read by the test binary. Passed as vars so a wrapper task
-      # (conformance-run-shared) reaches them; empty means the default mode.
-      HUG_TEST_NO_DEPLOYER: '{{default "" .HUG_TEST_NO_DEPLOYER}}'
-      HUG_TEST_PARALLEL: '{{default "" .HUG_TEST_PARALLEL}}'
-      HUG_TEST_HTTP_ONLY: '{{default "" .HUG_TEST_HTTP_ONLY}}'
+      # Harness mode selecting deployer, parallel, protocol and storage
+      # settings (see test/conformance/modes_config_test.go and
+      # documentation/conformance-modes.md). Individual HUG_TEST_* /
+      # HUG_*_STORAGE_TYPE env vars override fields of the mode.
+      MODE: '{{default "sequential" (default (env "HUG_TEST_MODE") .MODE)}}'
     cmds:
       - |
         # Every run keeps its own directory. A campaign takes minutes and its report is the only
@@ -585,13 +594,14 @@ tasks:
         [ -n "$JUNIT" ] || JUNIT="$RUN_DIR/conformance-junit.xml"
         JUNIT_HTML="{{.CONFORMANCE_JUNIT_HTML_OUTPUT}}"
         [ -n "$JUNIT_HTML" ] || JUNIT_HTML="$RUN_DIR/conformance-junit.html"
+        MODE="{{.MODE}}"
+        [ -n "$MODE" ] || MODE="${HUG_TEST_MODE:-sequential}"
         echo "Conformance run directory: $RUN_DIR"
+        echo "Conformance mode: $MODE"
 
         if CONFORMANCE_REPORT_OUTPUT="$REPORT" \
           CONFORMANCE_GATEWAY_ADDRESS_TIMEOUT="{{.CONFORMANCE_GATEWAY_ADDRESS_TIMEOUT}}" \
-          HUG_TEST_NO_DEPLOYER="{{.HUG_TEST_NO_DEPLOYER}}" \
-          HUG_TEST_PARALLEL="{{.HUG_TEST_PARALLEL}}" \
-          HUG_TEST_HTTP_ONLY="{{.HUG_TEST_HTTP_ONLY}}" \
+          HUG_TEST_MODE="$MODE" \
           $(check-go-tool {{.GOTESTSUM}}) \
             --format-icons=hivis \
             --format={{.FORMAT}} \
@@ -618,22 +628,29 @@ tasks:
       - task: check-kubectl
     vars:
       kubectl: "{{.TMP}}/kubectl/{{.KUBECTL_VERSION}}/kubectl"
-      # Every Gateway shares one address in this mode, so the test that needs
-      # each parent Gateway to be independently addressable cannot pass. The
-      # merged-mode implementations skip it for the same reason (Traefik, APISIX).
-      CONFORMANCE_SKIP_TESTS: '{{default "HTTPRouteMultipleGateways" .CONFORMANCE_SKIP_TESTS}}'
+      # Defaults to the shared mode; MODE=shared-flat-storage selects the
+      # flat storage layout.
+      MODE: '{{default "shared" (default (env "HUG_TEST_MODE") .MODE)}}'
+      CONFORMANCE_SKIP_TESTS: '{{default "" .CONFORMANCE_SKIP_TESTS}}'
     cmds:
-      # The per-Gateway deployer gives every controller it creates this setting;
-      # the shared run is served by the default controller instead, so it needs
-      # the same one. Idempotent: an unchanged env triggers no rollout.
-      - /{{.kubectl}} set env deployment/haproxy-unified-gateway -n haproxy-unified-gateway GWAPI_COMPAT=1
+      # The per-Gateway deployer gives every controller it creates these
+      # settings; the shared run is served by the default controller instead,
+      # so it needs the same ones. Idempotent: an unchanged env triggers no
+      # rollout.
+      - |
+        case "{{.MODE}}" in
+          *flat-storage*) MAP_STORAGE_TYPE=map-flat; CERT_STORAGE_TYPE=cert-flat ;;
+          *) MAP_STORAGE_TYPE=default; CERT_STORAGE_TYPE=default ;;
+        esac
+        /{{.kubectl}} set env deployment/haproxy-unified-gateway -n haproxy-unified-gateway \
+          GWAPI_COMPAT=1 \
+          HUG_MAP_STORAGE_TYPE="$MAP_STORAGE_TYPE" \
+          HUG_CERT_STORAGE_TYPE="$CERT_STORAGE_TYPE"
       - /{{.kubectl}} rollout status deployment/haproxy-unified-gateway -n haproxy-unified-gateway --timeout=120s
       - task: conformance-run
         vars:
+          MODE: '{{.MODE}}'
           CONFORMANCE_SKIP_TESTS: '{{.CONFORMANCE_SKIP_TESTS}}'
-          HUG_TEST_NO_DEPLOYER: "1"
-          HUG_TEST_PARALLEL: "1"
-          HUG_TEST_HTTP_ONLY: "1"
 
   conformance-report:
     desc: "print passed/skipped/failed summary from a JUnit XML report (defaults to the most recent local run)"

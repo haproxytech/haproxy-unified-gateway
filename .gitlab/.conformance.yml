@@ -29,7 +29,6 @@
     CONFORMANCE_JUNIT_HTML_OUTPUT: "${CI_PROJECT_DIR}/conformance-junit-${GWAPI_VERSION}-${CONFORMANCE_SHARD}.html"
     CONFORMANCE_RUN_TEST: ""
     HUG_SERVICE_TYPE: "ClusterIP"
-    HUG_TEST_LISTENERSET: "1"
     # Pod label selector for conformance-collect-debug-mr.
     # When set, that task collects logs, haproxy.cfg and map files from the
     # matching HUG pod after the conformance run. The deployer intentionally
@@ -47,7 +46,8 @@
     - docker image tag $HAPROXY_REGISTRY_GO/golang:$GO_VERSION-alpine golang:$GO_VERSION-alpine
     - sed -i "s~FROM golang~FROM $HAPROXY_REGISTRY_GO/golang~g" "build/Dockerfile"
     - sed -i "s~FROM haproxytech/haproxy-alpine~FROM $HAPROXY_REGISTRY_GO/haproxy-alpine~g" "build/Dockerfile"
-    - docker build -t haproxytech/haproxy-unified-gateway -f build/Dockerfile .
+    # teststorage enables the HUG_*_STORAGE_TYPE selectors in the controller.
+    - docker build --build-arg BUILD_TAGS=teststorage -t haproxytech/haproxy-unified-gateway -f build/Dockerfile .
   script:
     - task conformance-create-ci
     - task conformance-build-test-image

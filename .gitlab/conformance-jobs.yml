@@ -5,6 +5,9 @@
 #           .gitlab/conformance-tests.yml keeps the unsuffixed name so a green
 #           run means every shard passed.
 #   stage:  the child pipeline stage the shard job runs in.
+#   mode:   conformance test mode selecting the harness settings and
+#           storage layout (sequential, sequential-flat-storage, shared,
+#           shared-flat-storage; see test/conformance/modes_config_test.go).
 #   when:   mr_or_push        -- merge requests and branch pushes
 #           schedule_nightly  -- pipelines with SCHEDULE_TYPE=nightly
 #   shards: how many jobs the suite's tests are dealt across, each with its own
@@ -15,6 +18,7 @@
 jobs:
   - name: conformance-MR-GW-API-1_7_0
     stage: conformance-tests
+    mode: sequential
     when: mr_or_push
     shards: 6
 
@@ -22,10 +26,23 @@ jobs:
   # pipeline failure; the merged report still covers whatever ran.
   - name: conformance-GW-API-1_7_0
     stage: conformance-tests
+    mode: sequential
     when: schedule_nightly
     shards: 6
     allow_failure: true
     report: true
+
+  # The same nightly suite with flat map and certificate storage. It runs
+  # beside the default-storage set, is labelled so its result files stay apart
+  # and posts to Slack on failure; it does not feed the default report diff.
+  - name: conformance-flat-storage-GW-API-1_7_0
+    stage: conformance-tests
+    mode: sequential-flat-storage
+    when: schedule_nightly
+    shards: 6
+    allow_failure: true
+    shard_label: flat-storage
+    notify_on_failure: true
 
   # The parallel run measures the shared model: one controller serves every
   # Gateway and the suite's Parallel-marked tests overlap. HTTP only for now --
@@ -35,17 +52,19 @@ jobs:
   # non-blocking and posts to Slack when it fails.
   - name: conformance-parallel-GW-API-1_7_0
     stage: conformance-tests
+    mode: shared
     when: schedule_nightly
     shards: 1
     allow_failure: true
     shard_label: parallel
     notify_on_failure: true
-    env:
-      HUG_TEST_NO_DEPLOYER: "1"
-      HUG_TEST_PARALLEL: "1"
-      HUG_TEST_HTTP_ONLY: "1"
-    # Every Gateway shares one address in this mode, so a test that needs each
-    # parent Gateway to be independently addressable cannot pass. The sequential,
-    # per-Gateway sets still run it.
-    skip_tests:
-      - HTTPRouteMultipleGateways
+
+  # The same shared-mode run with flat map and certificate storage.
+  - name: conformance-parallel-flat-storage-GW-API-1_7_0
+    stage: conformance-tests
+    mode: shared-flat-storage
+    when: schedule_nightly
+    shards: 1
+    allow_failure: true
+    shard_label: parallel-flat-storage
+    notify_on_failure: true
