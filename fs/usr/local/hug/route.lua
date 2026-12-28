@@ -501,11 +501,16 @@ local function build_index(filepath)
     local ref = get_ref(filepath)
     if not ref then return nil end
     local idx = { built_at = now_s(), values = {}, sorted = {}, maxlen = 0 }
+    -- HAProxy's iterator pushes strings under the map lock; a GC step there
+    -- finalizes an earlier iterator on the same lock and deadlocks the thread.
+    -- shortcut: GC paused for the loop, drop once HAProxy carries the fix.
+    collectgarbage("stop")
     for k, v in pairs(ref) do
         idx.values[k] = v
         idx.sorted[#idx.sorted + 1] = k
         if #k > idx.maxlen then idx.maxlen = #k end
     end
+    collectgarbage("restart")
     table.sort(idx.sorted)
     return idx
 end
