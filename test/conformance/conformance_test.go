@@ -89,6 +89,10 @@ func controllerImageFromEnv() string {
 }
 
 func TestConformance(t *testing.T) {
+	mode, err := resolveTestMode()
+	require.NoError(t, err, "resolving conformance mode")
+	fmt.Fprintf(os.Stderr, "conformance: mode %s\n", mode.Name)
+
 	// conformance-run enables this check; the in-cluster CI runner keeps its
 	// existing setup unless it explicitly opts into the same deadline.
 	var gatewayAddressTimeout time.Duration
@@ -151,20 +155,18 @@ func TestConformance(t *testing.T) {
 		features.SupportHTTPRouteNamedRouteRule,
 	}
 
-	// HUG_TEST_HTTP_ONLY=1 enrolls only the GATEWAY-HTTP profile: the TLS and
+	// HTTP-only modes enroll only the GATEWAY-HTTP profile: the TLS and
 	// TCP profiles' base manifests are not applied -- so nothing claims a
 	// port for TLS passthrough, which one shared HAProxy cannot multiplex
 	// with termination -- and their features are not unioned in, so the
 	// TLSRoute and TCPRoute tests self-skip. It measures shared-mode routing
 	// determinism without that protocol conflict (see
 	// .test/conformance-parallel/notes.md).
-	httpOnly := os.Getenv("HUG_TEST_HTTP_ONLY") == "1"
-
-	conformanceProfiles := []suite.ConformanceProfileName{
+	gatewayProfiles := []suite.ConformanceProfileName{
 		suite.GatewayHTTPConformanceProfileName,
 	}
-	if !httpOnly {
-		conformanceProfiles = append(conformanceProfiles,
+	if !mode.HTTPOnly {
+		gatewayProfiles = append(gatewayProfiles,
 			suite.GatewayTLSConformanceProfileName,
 			suite.GatewayTCPConformanceProfileName,
 		)
@@ -176,7 +178,7 @@ func TestConformance(t *testing.T) {
 	// declaring it is what enrolls its tests. It stays opt-in until the conformance campaign has
 	// been run against it: what is declared here is also what the published report claims as
 	// supported.
-	if os.Getenv("HUG_TEST_LISTENERSET") == "1" {
+	if mode.ListenerSet {
 		supportedFeatures = append(supportedFeatures, features.SupportListenerSet)
 	}
 
@@ -217,16 +219,18 @@ func TestConformance(t *testing.T) {
 	opts.CleanupTestResources = true
 	opts.CleanupBaseResources = true
 	opts.SupportedFeatures = supportedFeatures
-	opts.ConformanceProfiles = conformanceProfiles
+	opts.ConformanceProfiles = gatewayProfiles
 	opts.TimeoutConfig = conformanceconfig.DefaultTimeoutConfig()
 	opts.AllowCRDsMismatch = true
 	opts.SkipProvisionalTests = true
-	// v1.6 marks 36 tests Parallel and runs them concurrently. This harness cannot: it
-	// serves one namespace and deploys a controller per Gateway, so every new Gateway
-	// leaves its neighbours' whole-namespace readiness check (NamespacesMustBeReady)
-	// failing for as long as a pod takes to start. Sequential by default;
-	// HUG_TEST_PARALLEL=1 opts back into the concurrent mode, to measure what it costs.
-	opts.DisableParallelTests = os.Getenv("HUG_TEST_PARALLEL") != "1"
+	opts.SkipTests = mergeSkipTests(opts.SkipTests, mode.SkipTests)
+	// v1.6 marks 36 tests Parallel and runs them concurrently. The per-Gateway
+	// harness cannot: it serves one namespace and deploys a controller per
+	// Gateway, so every new Gateway leaves its neighbours' whole-namespace
+	// readiness check (NamespacesMustBeReady) failing for as long as a pod
+	// takes to start. Only a mode that opts into parallel tests (the shared
+	// model) runs them concurrently.
+	opts.DisableParallelTests = !mode.Parallel
 
 	t.Logf("conformance run test %s", opts.RunTest)
 	t.Logf("conformance skip tests %s", opts.SkipTests)
@@ -244,15 +248,14 @@ func TestConformance(t *testing.T) {
 	// immediately visible to the reconciler.
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// HUG_TEST_NO_DEPLOYER=1 skips the per-Gateway deployer: the default
-	// controller keeps serving the whole run, as in production and as other
-	// implementations run the suite. No scale-down, no per-Gateway instances,
-	// hence none of the churn their pod starts and stops inflict on the
-	// whole-namespace readiness checks. It is how the shared model -- one
-	// controller, several Gateways, union routing on merged listeners -- is
-	// measured against the suite.
-	noDeployer := os.Getenv("HUG_TEST_NO_DEPLOYER") == "1"
+	// Modes without NoDeployer use one controller per Gateway. Shared
+	// modes skip the deployer: the default controller keeps serving the
+	// whole run, as in production and as other implementations run the suite.
+	// No scale-down, no per-Gateway instances, hence none of the churn their
+	// pod starts and stops inflict on the whole-namespace readiness checks.
+	noDeployer := mode.NoDeployer
 
+	storageTypes := mode.Storage
 	deployerConfig := deployer.Config{
 		DeployerNs:       "haproxy-unified-gateway",
 		ControllerImage:  controllerImageFromEnv(),
@@ -260,10 +263,12 @@ func TestConformance(t *testing.T) {
 		GatewayClassName: gwClassName,
 		WatchNamespaces:  []string{"gateway-conformance-infra", "haproxy-unified-gateway"},
 		ServiceType:      corev1.ServiceType(hugSvcType),
+		MapStorageType:   string(storageTypes.Maps),
+		CertStorageType:  string(storageTypes.Certs),
 	}
 	var restoreDone <-chan struct{}
 	if noDeployer {
-		fmt.Fprintln(os.Stderr, "conformance: HUG_TEST_NO_DEPLOYER set, running against the default controller")
+		fmt.Fprintln(os.Stderr, "conformance: mode runs against the default controller")
 	} else {
 		deployerDone, done, err := deployer.Start(ctx, cfg, deployerConfig)
 		require.NoError(t, err, "starting gateway deployer")

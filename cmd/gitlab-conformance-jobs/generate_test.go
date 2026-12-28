@@ -29,6 +29,7 @@ func sevenTests() []string {
 func mrJobSet(shards int) []JobSet {
 	return []JobSet{{
 		Name:   "conformance-MR-GW-API-1_7_0",
+		Mode:   "sequential",
 		Stage:  "conformance-tests",
 		When:   whenMROrPush,
 		Shards: shards,
@@ -65,6 +66,7 @@ func TestBuildPipelineCoversEveryTestExactlyOnce(t *testing.T) {
 func TestJobSetEnvAndForcedSkipsReachEveryShard(t *testing.T) {
 	jobs := []JobSet{{
 		Name:   "conformance-parallel-GW-API-1_7_0",
+		Mode:   "shared",
 		Stage:  "conformance-tests",
 		When:   whenMROrPush,
 		Shards: 2,
@@ -98,6 +100,7 @@ func TestJobSetEnvAndForcedSkipsReachEveryShard(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "1", variables["HUG_TEST_NO_DEPLOYER"])
 		assert.Equal(t, "1", variables["HUG_TEST_PARALLEL"])
+		assert.Equal(t, "shared", variables["HUG_TEST_MODE"])
 		assert.Contains(t, variables["CONFORMANCE_SKIP_TESTS"], "A1")
 	}
 }
@@ -108,6 +111,7 @@ func TestJobSetEnvAndForcedSkipsReachEveryShard(t *testing.T) {
 func TestLabelledSetNamesItsResultFilesAndCanNotify(t *testing.T) {
 	jobs := []JobSet{{
 		Name:            "conformance-parallel-GW-API-1_7_0",
+		Mode:            "shared",
 		Stage:           "conformance-tests",
 		When:            whenScheduleNightly,
 		Shards:          1,
@@ -128,6 +132,7 @@ func TestLabelledSetNamesItsResultFilesAndCanNotify(t *testing.T) {
 	variables, ok := job["variables"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "parallel", variables["CONFORMANCE_SHARD"])
+	assert.Equal(t, "shared", variables["HUG_TEST_MODE"])
 	assert.Equal(t, "1", variables["CONFORMANCE_NOTIFY_ON_FAILURE"])
 }
 
@@ -189,6 +194,7 @@ func TestRenderOneJobPerShardAsValidYAML(t *testing.T) {
 func TestNightlySetRendersShardsAndReport(t *testing.T) {
 	jobs := []JobSet{{
 		Name:         "conformance-GW-API-1_7_0",
+		Mode:         "sequential",
 		Stage:        "conformance-tests",
 		When:         whenScheduleNightly,
 		Shards:       2,
@@ -220,8 +226,10 @@ func TestNightlySetRendersShardsAndReport(t *testing.T) {
 	first, ok := rules[0].(map[string]any)
 	require.True(t, ok, "the report job's first rule must be a mapping")
 	assert.Equal(t, "always", first["when"], "the report must run even when a shard failed")
-	assert.Contains(t, content, "conformance-junit-*-[0-9]*.xml",
-		"the report merges the numbered shards only, not a labelled run")
+	assert.Contains(t, content, `conformance-junit-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.xml`,
+		"the report merges the unlabelled numbered shards only, not a labelled run")
+	assert.NotContains(t, content, "conformance-junit-*-[0-9]*.xml",
+		"a broad glob would also merge labelled shard files such as -flat-storage-1.xml")
 }
 
 func TestOnlyReportSetsGetAReportJob(t *testing.T) {

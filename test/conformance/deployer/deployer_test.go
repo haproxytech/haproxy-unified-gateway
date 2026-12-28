@@ -101,6 +101,41 @@ func TestReconcileDeploymentHealsGWAPICompat(t *testing.T) {
 
 // The GatewayNameMaximumLength conformance test uses a 253-byte gateway name,
 // which must not exceed the 63-byte label value limit on created resources.
+// The storage layout env vars must reach every per-Gateway controller.
+func TestBuildDeploymentSetsStorageLayoutEnv(t *testing.T) {
+	r := &GatewayReconciler{Config: Config{
+		DeployerNs:       "haproxy-unified-gateway",
+		ControllerImage:  "haproxytech/haproxy-unified-gateway:latest",
+		HugConfCRD:       "haproxy-unified-gateway/hugconf",
+		GatewayClassName: "haproxy",
+		MapStorageType:   "map-flat",
+		CertStorageType:  "cert-flat",
+	}}
+	deploy := r.buildDeployment("res", "gateway-conformance-infra", "gw", "gateway-conformance-infra/gw", "app.kubernetes.io/name:val")
+
+	env := map[string]string{}
+	for _, e := range deploy.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	require.Equal(t, "map-flat", env["HUG_MAP_STORAGE_TYPE"])
+	require.Equal(t, "cert-flat", env["HUG_CERT_STORAGE_TYPE"])
+}
+
+// Default runs leave the layout env unset so the controller uses its defaults.
+func TestBuildDeploymentOmitsEmptyStorageLayoutEnv(t *testing.T) {
+	r := &GatewayReconciler{Config: Config{
+		DeployerNs:      "haproxy-unified-gateway",
+		ControllerImage: "haproxytech/haproxy-unified-gateway:latest",
+		HugConfCRD:      "haproxy-unified-gateway/hugconf",
+	}}
+	deploy := r.buildDeployment("res", "gateway-conformance-infra", "gw", "gateway-conformance-infra/gw", "app.kubernetes.io/name:val")
+
+	for _, e := range deploy.Spec.Template.Spec.Containers[0].Env {
+		require.NotEqual(t, "HUG_MAP_STORAGE_TYPE", e.Name)
+		require.NotEqual(t, "HUG_CERT_STORAGE_TYPE", e.Name)
+	}
+}
+
 func TestGatewayNameLabelValue(t *testing.T) {
 	require.Equal(t, "gw", gatewayNameLabelValue("gw"))
 	require.Equal(t, strings.Repeat("a", 63), gatewayNameLabelValue(strings.Repeat("a", 63)))

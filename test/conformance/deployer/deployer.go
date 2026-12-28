@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -74,6 +75,9 @@ type Config struct {
 	// ServiceType is the Kubernetes ServiceType for the provisioned Services.
 	// Defaults to LoadBalancer; use ClusterIP in environments without a load-balancer (e.g. CI).
 	ServiceType corev1.ServiceType
+	// MapStorageType and CertStorageType select the controller storage layouts.
+	MapStorageType  string
+	CertStorageType string
 	// WatchNamespaces, when non-empty, restricts the deployer to Gateways in these namespaces only.
 	WatchNamespaces []string
 }
@@ -281,6 +285,28 @@ func (r *GatewayReconciler) deleteResources(ctx context.Context, gwNS, gwName st
 func (r *GatewayReconciler) buildDeployment(resourceName, gwNS, gwName, gatewayFlag, hugSvcFlag string) *appsv1.Deployment {
 	one := int32(1)
 	runLabel := map[string]string{"run": resourceName}
+	env := []corev1.EnvVar{
+		// APIVersion is set because the API server fills it in when
+		// storing the Deployment: without it the reconcile comparison
+		// never matches and every reconcile sends an update.
+		{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"},
+		}},
+		{Name: "POD_NAMESPACE", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
+		}},
+		{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "status.podIP"},
+		}},
+		// Conformance expects 500 on matched backendless routes: always enable compat.
+		{Name: "GWAPI_COMPAT", Value: "1"},
+	}
+	if r.Config.MapStorageType != "" {
+		env = append(env, corev1.EnvVar{Name: storage.MapStorageTypeEnv, Value: r.Config.MapStorageType})
+	}
+	if r.Config.CertStorageType != "" {
+		env = append(env, corev1.EnvVar{Name: storage.CertStorageTypeEnv, Value: r.Config.CertStorageType})
+	}
 	return &appsv1.Deployment{
 		Name:      resourceName,
 		Namespace: r.Config.DeployerNs,
@@ -317,22 +343,7 @@ func (r *GatewayReconciler) buildDeployment(resourceName, gwNS, gwName, gatewayF
 									corev1.ResourceMemory: resource.MustParse("2048Mi"),
 								},
 							},
-							Env: []corev1.EnvVar{
-								// APIVersion is set because the API server fills it in when
-								// storing the Deployment: without it the reconcile comparison
-								// never matches and every reconcile sends an update.
-								{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{
-									FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.name"},
-								}},
-								{Name: "POD_NAMESPACE", ValueFrom: &corev1.EnvVarSource{
-									FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
-								}},
-								{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{
-									FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "status.podIP"},
-								}},
-								// Conformance expects 500 on matched backendless routes: always enable compat.
-								{Name: "GWAPI_COMPAT", Value: "1"},
-							},
+							Env: env,
 							SecurityContext: &corev1.SecurityContext{
 								RunAsNonRoot:             new(true),
 								AllowPrivilegeEscalation: new(false),

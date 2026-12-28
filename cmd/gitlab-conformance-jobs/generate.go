@@ -22,6 +22,8 @@ import (
 
 // leg is one generated job: a job set paired with one shard of the suite.
 type leg struct {
+	// Mode is rendered as HUG_TEST_MODE for the test binary.
+	Mode string
 	// Env is the job-set's extra variables, rendered verbatim.
 	Env       map[string]string
 	Name      string
@@ -74,6 +76,8 @@ stages:
   allow_failure: true
 {{- end }}
   variables:
+    # Selects the harness mode and storage layout (test/conformance/modes_config_test.go).
+    HUG_TEST_MODE: "{{ .Mode }}"
     # Names this shard's result files, so the report job can collect them all.
     CONFORMANCE_SHARD: "{{ .Label }}"
     # Owned by the other shards; the suite skips what it cannot run, and the
@@ -102,9 +106,9 @@ stages:
     JUNIT_FILE: "reports/conformance-junit.xml"
   script:
     - mkdir -p reports
-    # Only numbered shards: a labelled set (the shared-mode run) writes its own
-    # files and is not part of the per-Gateway report this merge describes.
-    - go run ./cmd/junit-merge -o "$JUNIT_FILE" conformance-junit-*-[0-9]*.xml
+    # Only unlabelled numbered shards: a labelled set (the shared-mode or flat-storage
+    # run) writes its own files and is not part of this merged report.
+    - go run ./cmd/junit-merge -o "$JUNIT_FILE" $(ls -1 conformance-junit-*.xml 2>/dev/null | grep -E '^conformance-junit-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.xml$' || true)
     - go run ./cmd/conformance-diff
   artifacts:
     when: always
@@ -142,6 +146,7 @@ func buildPipeline(jobs []JobSet, names []string) childPipeline {
 		for shard, mine := range shards {
 			pipeline.Legs = append(pipeline.Legs, leg{
 				Name:            job.Name + ":" + strconv.Itoa(shard+1) + "/" + strconv.Itoa(len(shards)),
+				Mode:            job.Mode,
 				Stage:           job.Stage,
 				Tests:           len(mine),
 				SkipTests:       skipList(names, mine, job.SkipTests),

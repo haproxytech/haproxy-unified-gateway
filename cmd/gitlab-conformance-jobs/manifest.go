@@ -23,9 +23,10 @@ import (
 
 // JobSet is one conformance job definition, fanned out over its shards.
 type JobSet struct {
-	// Env adds job variables to every shard of this set. It is how a set selects
-	// a different harness mode (one shared data plane instead of one controller
-	// per Gateway) without changing the shard template.
+	// Mode names the conformance test mode (see test/conformance/modes_config_test.go)
+	// every shard selects through HUG_TEST_MODE.
+	Mode string `yaml:"mode"`
+	// Env adds extra job variables to every shard of this set.
 	Env   map[string]string `yaml:"env"`
 	Name  string            `yaml:"name"`
 	Stage string            `yaml:"stage"`
@@ -101,6 +102,9 @@ func loadManifest(path string) (Manifest, error) {
 func (j JobSet) validate() error {
 	if j.Name == "" || j.Stage == "" {
 		return fmt.Errorf("job %q needs a name and a stage", j.Name)
+	}
+	if j.Mode == "" {
+		return fmt.Errorf("job %q needs a mode", j.Name)
 	}
 	if j.Shards < 1 {
 		return fmt.Errorf("job %q needs at least one shard", j.Name)

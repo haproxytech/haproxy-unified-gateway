@@ -14,6 +14,8 @@
 
 FROM golang:1.27-alpine AS builder-go
 
+ARG BUILD_TAGS=""
+
 RUN apk --no-cache add git openssh
 
 COPY /go.mod /src/go.mod
