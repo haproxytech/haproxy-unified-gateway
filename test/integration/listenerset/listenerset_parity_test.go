@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"path"
 
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
@@ -227,6 +228,10 @@ func (s *ListenerSetSuite) Test_15_HTTPSRoute_Parity_From_Two_Routes() {
 // It is used to name the one difference the parity comparison tolerates between
 // two terminating listeners, not to build an expectation.
 func (s *ListenerSetSuite) certificatePath(secretNamespace, secretName string) string {
+	if s.IntTest().CertStorageType == storage.StructureTypeCertFlat {
+		return path.Join(s.IntTest().HaproxyCfgDir, "certs",
+			"hug_"+secretNamespace+"_"+secretName+".pem")
+	}
 	return path.Join(s.IntTest().HaproxyCfgDir, "certs", secretNamespace, secretName[:2],
 		"hug_"+secretNamespace+"_"+secretName+".pem")
 }

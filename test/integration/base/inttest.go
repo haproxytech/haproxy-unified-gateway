@@ -43,6 +43,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/config"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/diffs"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
+	opt "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/options"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 
 	"github.com/go-logr/logr"
@@ -102,6 +103,10 @@ type IntTest struct {
 	PIDFilePath       string
 	// AuxDir is HAProxy's second configuration source for this suite.
 	AuxDir string
+	// MapStorageType and CertStorageType are the storage layouts the suite
+	// runs with, resolved from HUG_MAP_STORAGE_TYPE and HUG_CERT_STORAGE_TYPE.
+	MapStorageType  storage.StructureType
+	CertStorageType storage.StructureType
 	// ExtraNamespaces are created and watched in addition to Namespace, so a
 	// suite can serve several namespaces from one controller and data plane.
 	ExtraNamespaces []string
@@ -157,12 +162,20 @@ func NewIntTest(t *testing.T, crdRelativePath string, levelsUp int) (test IntTes
 		ControlPlaneStartTimeout:    30 * time.Second,
 	}
 
+	storageTypes, err := storage.StorageTypesFromEnv()
+	if err != nil {
+		cancel()
+		return test, err
+	}
+
 	test = IntTest{
-		Ctx:       ctx,
-		cancel:    cancel,
-		TestEnv:   testEnv,
-		Namespace: namespace,
-		PortMap:   portMap,
+		Ctx:             ctx,
+		cancel:          cancel,
+		TestEnv:         testEnv,
+		Namespace:       namespace,
+		PortMap:         portMap,
+		MapStorageType:  storageTypes.Maps,
+		CertStorageType: storageTypes.Certs,
 	}
 
 	return test, nil
@@ -246,6 +259,10 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 
 	// Setup Gate lib configuration from HUG binary configuration
 	opts, _ := start.SetupGateConfig(hugConfig)
+	opts = append(opts,
+		opt.MapStorageType(test.MapStorageType),
+		opt.CertStorageType(test.CertStorageType),
+	)
 
 	skipNameValidation := true
 	mgr, err := ctrlruntime.NewManager(cfg, ctrlruntime.Options{
@@ -312,9 +329,9 @@ func (test *IntTest) StartTestEnv(t *testing.T) { //revive:disable:function-leng
 	}
 	p := process.New(params, haproxyClient, gateconfig.Logger)
 	p.SetAPI(haproxyClient)
-	mapsStorage := storage.NewMapsStorage(gateconfig.Logger, gateconfig.HaproxyParams.MapsDir, storage.StructureTypeMapsDefault)
+	mapsStorage := storage.NewMapsStorage(gateconfig.Logger, gateconfig.HaproxyParams.MapsDir, test.MapStorageType)
 	certificateStorage, err := storage.NewCertificateStorage(gateconfig.Logger,
-		gateconfig.HaproxyParams.StoreCertificateStructureType, gateconfig.HaproxyParams.LinkID,
+		test.CertStorageType, gateconfig.HaproxyParams.LinkID,
 		gateconfig.HaproxyParams.CertsDir, gateconfig.HaproxyParams.CertListDir)
 	g.Expect(err).ToNot(gomega.HaveOccurred())
 

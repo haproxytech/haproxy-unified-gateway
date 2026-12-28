@@ -40,6 +40,66 @@ func TestFlatLayoutFileFor(t *testing.T) {
 	require.Equal(t, "hug_http_31080_sni.map", path.FileName)
 }
 
+func TestLayoutPathPrefix(t *testing.T) {
+	nested := &nestedLayout{baseDir: "/maps"}
+	require.Equal(t, "/maps/hug_http_31080/", nested.pathPrefix("hug_http_31080"))
+
+	flat := &flatLayout{baseDir: "/maps"}
+	require.Equal(t, "/maps/hug_http_31080_", flat.pathPrefix("hug_http_31080"))
+}
+
+func TestMapPathForLayout(t *testing.T) {
+	baseDir := t.TempDir()
+	require.Equal(t, filepath.Join(baseDir, "fe", "path_exact.map"),
+		MapPathForLayout(baseDir, StructureTypeMapsDefault, "fe", "path_exact.map"))
+	require.Equal(t, filepath.Join(baseDir, "fe_path_exact.map"),
+		MapPathForLayout(baseDir, StructureTypeMapsFlat, "fe", "path_exact.map"))
+}
+
+func TestStorageTypesFromEnv(t *testing.T) {
+	t.Run("unset defaults to nested", func(t *testing.T) {
+		t.Setenv(MapStorageTypeEnv, "")
+		t.Setenv(CertStorageTypeEnv, "")
+		got, err := StorageTypesFromEnv()
+		require.NoError(t, err)
+		require.Equal(t, StorageTypes{Maps: StructureTypeMapsDefault, Certs: StructureTypeCertDefault}, got)
+	})
+
+	t.Run("explicit flat", func(t *testing.T) {
+		t.Setenv(MapStorageTypeEnv, "map-flat")
+		t.Setenv(CertStorageTypeEnv, "cert-flat")
+		got, err := StorageTypesFromEnv()
+		require.NoError(t, err)
+		require.Equal(t, StorageTypes{Maps: StructureTypeMapsFlat, Certs: StructureTypeCertFlat}, got)
+	})
+
+	t.Run("unknown map value fails", func(t *testing.T) {
+		t.Setenv(MapStorageTypeEnv, "bogus")
+		_, err := StorageTypesFromEnv()
+		require.Error(t, err)
+	})
+
+	t.Run("unknown cert value fails", func(t *testing.T) {
+		t.Setenv(CertStorageTypeEnv, "bogus")
+		_, err := StorageTypesFromEnv()
+		require.Error(t, err)
+	})
+
+	t.Run("defaults can be flat and env still overrides", func(t *testing.T) {
+		t.Setenv(MapStorageTypeEnv, "")
+		t.Setenv(CertStorageTypeEnv, "")
+		flat := StorageTypes{Maps: StructureTypeMapsFlat, Certs: StructureTypeCertFlat}
+		got, err := StorageTypesFromEnvOrDefaults(flat)
+		require.NoError(t, err)
+		require.Equal(t, flat, got)
+
+		t.Setenv(MapStorageTypeEnv, "default")
+		got, err = StorageTypesFromEnvOrDefaults(flat)
+		require.NoError(t, err)
+		require.Equal(t, StorageTypes{Maps: StructureTypeMapsDefault, Certs: StructureTypeCertFlat}, got)
+	})
+}
+
 // Entries are read from a real directory so the tests exercise fs.DirEntry.
 func TestLayoutOwnerOf(t *testing.T) {
 	baseDir := t.TempDir()

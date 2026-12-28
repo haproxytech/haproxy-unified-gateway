@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -82,25 +83,41 @@ func (s *SharedSuite) expectMaps(frontend, expectationsDir string) {
 
 // dumpMaps copies the frontend's maps into the expectation directory.
 func (s *SharedSuite) dumpMaps(frontend, expectationsDir string) {
-	actualDir := filepath.Join(
-		s.IntTest().HaproxyCfgDir, "maps",
-		utils.SubstitutePortsInString(frontend, s.IntTest().PortMap),
-	)
+	mapsBase := filepath.Join(s.IntTest().HaproxyCfgDir, "maps")
+	actualFrontend := utils.SubstitutePortsInString(frontend, s.IntTest().PortMap)
 	dstDir := filepath.Join(expectationsDir, frontend)
 	s.Require().NoError(os.MkdirAll(dstDir, 0o755))
-	entries, err := os.ReadDir(actualDir)
+
+	readDir := mapsBase
+	source := mapsBase
+	stripPrefix := ""
+	if s.IntTest().MapStorageType != storage.StructureTypeMapsFlat {
+		readDir = filepath.Join(mapsBase, actualFrontend)
+		source = readDir
+	} else {
+		stripPrefix = actualFrontend + "_"
+	}
+	entries, err := os.ReadDir(readDir)
 	if os.IsNotExist(err) {
 		// No map was written for this frontend: every expectation stays empty.
 		return
 	}
 	s.Require().NoError(err)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".map") {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".map") {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(actualDir, entry.Name()))
+		if stripPrefix != "" {
+			var ok bool
+			name, ok = strings.CutPrefix(name, stripPrefix)
+			if !ok {
+				continue
+			}
+		}
+		content, err := os.ReadFile(filepath.Join(source, entry.Name()))
 		s.Require().NoError(err)
-		s.Require().NoError(os.WriteFile(filepath.Join(dstDir, entry.Name()), content, 0o644))
+		s.Require().NoError(os.WriteFile(filepath.Join(dstDir, name), content, 0o644))
 	}
 }
 
