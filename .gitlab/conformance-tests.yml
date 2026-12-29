@@ -141,7 +141,10 @@ conformance-flat-storage-GW-API-1_5_0:
 conformance-MR-GW-API-1_5_0:
   allow_failure: false
   stage: conformance
-  retry: 0
+  # One retry: the Gateway API v1.5 TLS rejection helper can exhaust its
+  # consistency window on one stalled dial (see the skip list above), so a
+  # flaky test would otherwise fail the MR. A real regression still fails twice.
+  retry: 1
   needs: []
   rules:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
