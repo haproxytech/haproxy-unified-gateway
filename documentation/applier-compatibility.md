@@ -13,8 +13,9 @@ job turns those mistakes into red tests with a pointed message.
   `.gitlab-ci.yml`.
 - It runs on merge-request pipelines and on push pipelines outside the
   community namespace.
-- It is in the `unit-tests` stage with `needs: []`: it starts immediately and
-  runs in parallel with the other jobs. It is a gate (no `allow_failure`).
+- It has its own `applier-compatibility` stage with `needs: []`: it starts
+  immediately and runs in parallel with the other jobs. It is a gate (no
+  `allow_failure`).
 - The job's steps run sequentially and the first failing step stops the job.
   The fast checks fail in under a second on a warm cache; the full script is
   about 25–30 seconds locally, plus cold Go compilation on a fresh runner.
