@@ -31,8 +31,8 @@ require (
 	k8s.io/client-go v0.38.0
 	k8s.io/kubectl v0.38.0
 	sigs.k8s.io/controller-runtime v0.25.3
-	sigs.k8s.io/gateway-api v1.7.0
-	sigs.k8s.io/gateway-api/conformance v1.7.0
+	sigs.k8s.io/gateway-api v1.7.1
+	sigs.k8s.io/gateway-api/conformance v1.7.1
 	sigs.k8s.io/yaml v1.6.0
 )
 
@@ -131,7 +131,7 @@ require (
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20261124193638-7c5f465a2be7 // indirect
 	k8s.io/streaming v0.38.0 // indirect
-	k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd // indirect
+	k8s.io/utils v0.0.0-20261228143213-df350c747765 // indirect
 	mvdan.cc/gofumpt v0.12.0 // indirect
 	sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.37.3 // indirect
 	sigs.k8s.io/gateway-api-conformance-images v0.4.0 // indirect
