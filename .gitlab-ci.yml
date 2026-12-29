@@ -2,6 +2,7 @@ stages:
   - bots
   - diff
   - lint
+  - applier-compatibility
   - security
   - build
   - unit-tests

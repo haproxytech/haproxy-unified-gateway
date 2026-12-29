@@ -7,7 +7,7 @@ applier-compatibility:
   rules:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
     - if: "$CI_PROJECT_NAMESPACE != 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push'"
-  stage: unit-tests
+  stage: applier-compatibility
   image:
     # The golang image carries a C compiler; haproxy-alpine has none and sets
     # CGO_ENABLED=0, and the race detector requires cgo.
