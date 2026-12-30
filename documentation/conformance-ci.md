@@ -3,7 +3,9 @@
 This document describes the CI pipeline for Gateway API conformance testing used in the
 `conformance-MR-GW-API-1_5_0` job. It complements the standard conformance setup
 described in [conformance.md](conformance.md). For publishing a release's report
-upstream, see [conformance-publish.md](conformance-publish.md).
+upstream, see [conformance-publish.md](conformance-publish.md). For the full job
+matrix (lint, unit tests, security, builds) and the difference between community
+pushes, merge requests and the nightly, see [ci.md](ci.md).
 
 ---
 

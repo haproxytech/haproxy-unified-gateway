@@ -279,10 +279,15 @@ tests-GW-API-{{.CI}}:
   allow_failure: true
 {{- end}}
   retry: 2
-  needs: ["diff", "tidy"]
+  needs:
+    - job: diff
+      optional: true
+    - job: tidy
+      optional: true
   rules:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
     - if: "$CI_PROJECT_NAMESPACE != 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push'"
+    - if: $CI_PROJECT_NAMESPACE == 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_TAG == null
   stage: unit-tests
   image:
     name: $HAPROXY_REGISTRY_GO/haproxy-alpine:$HAPROXY_VERSION-go$GO_VERSION
@@ -309,7 +314,7 @@ tests-flat-storage-GW-API-{{.CI}}:
   retry: 2
   needs: []
   rules:
-    - if: $CI_PROJECT_NAMESPACE == 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_TAG == null
+    - if: $SCHEDULE_TYPE == 'nightly'
   stage: unit-tests
   image:
     name: $HAPROXY_REGISTRY_GO/haproxy-alpine:$HAPROXY_VERSION-go$GO_VERSION
