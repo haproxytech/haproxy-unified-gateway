@@ -13,8 +13,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apiextensionsv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextensionsconversion "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/validation"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	celvalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
@@ -37,7 +38,7 @@ func frontendResourceValidationSchema(t *testing.T, manifest []byte) *apiextensi
 	apiextensionsv1.SetDefaults_CustomResourceDefinition(&definition)
 	definition.Status.StoredVersions = []string{"v3"}
 	var internalDefinition apiextensions.CustomResourceDefinition
-	require.NoError(t, apiextensionsv1.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(&definition, &internalDefinition, nil))
+	require.NoError(t, apiextensionsconversion.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(&definition, &internalDefinition, nil))
 	require.Empty(t, crdvalidation.ValidateCustomResourceDefinition(context.Background(), &internalDefinition), "the generated CRD and CEL cost estimates must pass API-server admission")
 	if internalDefinition.Spec.Validation != nil {
 		return internalDefinition.Spec.Validation.OpenAPIV3Schema
