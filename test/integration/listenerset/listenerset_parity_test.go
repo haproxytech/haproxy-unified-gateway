@@ -22,6 +22,8 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/base"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/httpclient"
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
+	"k8s.io/apimachinery/pkg/types"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // The parity cases: a Gateway listener and a ListenerSet entry declaring the same
@@ -274,7 +276,7 @@ func (s *ListenerSetSuite) expectHTTPSRouteParity(ns string, extra ...base.Namin
 	}}, extra...)
 
 	s.expectConfigurationParity(ns, "hug_https_8088", "hug_https_8081", extra...)
-	s.ExpectCrtListsIdenticalModuloNaming("hug_https_8088", "hug_https_8081", parityNaming(ns, extra...)...)
+	s.ExpectCrtListsIdenticalModuloNaming("hug_https_8088", "hug_https_8081", s.parityNaming(ns, extra...)...)
 }
 
 // expectConfigurationParity compares two frontends and their maps.
@@ -283,7 +285,7 @@ func (s *ListenerSetSuite) expectHTTPSRouteParity(ns string, extra ...base.Namin
 // rely on the harness substituting them, so the frontend names and map paths are addressed
 // by their template form.
 func (s *ListenerSetSuite) expectConfigurationParity(ns, gatewayFrontend, entryFrontend string, extra ...base.NamingDifference) {
-	naming := parityNaming(ns, extra...)
+	naming := s.parityNaming(ns, extra...)
 	s.ExpectFrontendsIdenticalModuloNaming(gatewayFrontend, entryFrontend, naming...)
 	s.ExpectMapsIdenticalModuloNaming(gatewayFrontend, entryFrontend, naming...)
 }
@@ -292,7 +294,7 @@ func (s *ListenerSetSuite) expectConfigurationParity(ns, gatewayFrontend, entryF
 // compares: the two resources declaring the listeners -- the case's whole point, so it is
 // the pair the assertions require to be present on its own side -- plus whatever the caller
 // adds for what legitimately differs besides them.
-func parityNaming(ns string, extra ...base.NamingDifference) []base.NamingDifference {
+func (s *ListenerSetSuite) parityNaming(ns string, extra ...base.NamingDifference) []base.NamingDifference {
 	return append([]base.NamingDifference{
 		// The resource each frontend was programmed for. It is the pair the assertions
 		// require to be present on its own side: a frontend that lost its origin is a defect
@@ -309,7 +311,23 @@ func parityNaming(ns string, extra ...base.NamingDifference) []base.NamingDiffer
 			holder(ns, "parity-gateway"),
 			holder(ns, "parity-gateway") + "_" + ns + "_parity-listenerset",
 		},
+		s.parityOwnerUIDs(ns),
 	}, extra...)
+}
+
+// parityOwnerUIDs returns the UIDs of the two resources declaring the listeners. The
+// frontend metadata records the owner's UID alongside its generation, so each side carries
+// the UID of the resource it was programmed for: two distinct resources, two UIDs. The UID
+// identifies the resource the name already identifies, so it is a naming difference too.
+func (s *ListenerSetSuite) parityOwnerUIDs(ns string) base.NamingDifference {
+	ctx := s.IntTest().Ctx
+	gw := &gatewayv1.Gateway{}
+	s.Require().NoError(s.IntTest().Client.Get(ctx,
+		types.NamespacedName{Namespace: ns, Name: "parity-gateway"}, gw))
+	listenerSet := &gatewayv1.ListenerSet{}
+	s.Require().NoError(s.IntTest().Client.Get(ctx,
+		types.NamespacedName{Namespace: ns, Name: "parity-listenerset"}, listenerSet))
+	return base.NamingDifference{string(gw.UID), string(listenerSet.UID)}
 }
 
 // holder is how a frontend's origin names the resource it was programmed for: the

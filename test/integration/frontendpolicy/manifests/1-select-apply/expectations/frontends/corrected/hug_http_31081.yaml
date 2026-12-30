@@ -203,12 +203,15 @@ metadata:
       test/primary:
         Generation: 4
         LinkID: hug
+        UID: <uid>
     Gateway:
       e2e-tests-frontendpolicy/gateway-a:
         Generation: 1
         LinkID: hug
+        UID: <uid>
       e2e-tests-frontendpolicy/gateway-b:
         Generation: 1
         LinkID: hug
+        UID: <uid>
 mode: http
 name: hug_http_31081

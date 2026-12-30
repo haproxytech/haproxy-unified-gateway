@@ -26,21 +26,26 @@ import (
 
 func TestCanonicalizeParityDocumentErasesNaming(t *testing.T) {
 	ports := map[int]int{8088: 23456, 8081: 21234}
-	differences := []NamingDifference{{"ns/parity-gateway", "ns/parity-listenerset"}}
+	differences := []NamingDifference{
+		{"ns/parity-gateway", "ns/parity-listenerset"},
+		{"7a5f0c4e-1111-4d1d-9a5e-111111111111", "2b8e3d6a-2222-4c2c-8b6d-222222222222"},
+	}
 
 	// One side is written with the derived port everywhere but keeps a map path written with
 	// the template port, which is what a document half-substituted looks like; the other
 	// side carries its own derived port throughout. Both must canonicalise to the same
-	// document, port, origin kind and declaring resource included.
+	// document, port, origin kind, declaring resource and owner UID included.
 	gatewaySide := "name: hug_tls_23456\n" +
 		"binds:\n  v4:\n    port: 23456\n" +
 		"tcp_request_rule_list:\n- expr: var(sess.sni),map(/tmp/hug/e2e/maps/hug_tls_8088/sni.map)\n" +
 		"metadata:\n  hug:\n    Gateway:\n      ns/parity-gateway:\n        Generation: 1\n" +
+		"        UID: 7a5f0c4e-1111-4d1d-9a5e-111111111111\n" +
 		"backend: hug_e2e_http-echo_443_\n"
 	entrySide := "name: hug_tls_21234\n" +
 		"binds:\n  v4:\n    port: 21234\n" +
 		"tcp_request_rule_list:\n- expr: var(sess.sni),map(/tmp/hug/e2e/maps/hug_tls_21234/sni.map)\n" +
 		"metadata:\n  hug:\n    ListenerSet:\n      ns/parity-listenerset:\n        Generation: 1\n" +
+		"        UID: 2b8e3d6a-2222-4c2c-8b6d-222222222222\n" +
 		"backend: hug_e2e_http-echo_443_\n"
 
 	got := canonicalizeParityDocument(gatewaySide, ports, differences)

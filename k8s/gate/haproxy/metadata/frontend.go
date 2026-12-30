@@ -49,7 +49,7 @@ func (mm *ManagerImpl) FrontendMetaData(vListener *tree.VirtualListener) MetaDat
 	if attachment := vListener.FrontendPolicyAttachment; attachment != nil {
 		frontendCR := attachment.FrontendCR
 		frontendMetadata["Frontend"] = map[string]K8sObjectInfo{
-			client.ObjectKeyFromObject(frontendCR).String(): {Generation: frontendCR.Generation, LinkID: mm.linkID},
+			client.ObjectKeyFromObject(frontendCR).String(): {Generation: frontendCR.Generation, LinkID: mm.linkID, UID: frontendCR.UID},
 		}
 	}
 
