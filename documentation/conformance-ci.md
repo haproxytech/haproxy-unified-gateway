@@ -217,8 +217,8 @@ report diff (the report job only merges the unlabelled numbered shards).
 
 ### The shared-mode run (nightly)
 
-The nightly child pipeline also renders `conformance-parallel-GW-API-1_7_0`
-and `conformance-parallel-flat-storage-GW-API-1_7_0`: one controller serves
+The nightly child pipeline also renders `conformance-shared-GW-API-1_7_0`
+and `conformance-shared-flat-storage-GW-API-1_7_0`: one controller serves
 every Gateway and the suite's `Parallel` tests overlap, HTTP only until the
 TLS port dispatch lands. They are one shard on purpose
 — the point is overlap inside one data plane, not spreading tests across
@@ -226,7 +226,7 @@ clusters. They do not gate merge requests: the sets are `schedule_nightly`,
 `allow_failure: true`, and post a Slack message when a job fails
 (`notify_on_failure`, which makes the shared `after_script` call
 `cmd/conformance-notify` with the job name and pipeline URL). It writes its
-results under the `parallel` label, so they cannot collide with the numbered
+results under the `shared` label, so they cannot collide with the numbered
 per-Gateway shards, and the nightly JUnit merge only takes the numbered files.
 
 The job set selects the `shared` mode (`mode: shared`): the mode turns off the
@@ -313,7 +313,7 @@ The shard number keeps the files apart, so the report job can collect every shar
 JUnit from one directory. They are written to `${CI_PROJECT_DIR}` and declared under
 `artifacts.paths`, so they are uploaded even when the job fails (`when: always`).
 The nightly shared-mode jobs write the same three files under `<shard>` =
-`parallel` and `parallel-flat-storage`;
+`shared` and `shared-flat-storage`;
 shard numbers restart at 1 per set, and a label is what keeps the two sets' files
 apart.
 
@@ -324,6 +324,10 @@ shared-mode files are deliberately not merged into it.
 ---
 
 ## Which pipelines run the suite
+
+For the full job matrix (lint, unit tests, security, builds) and the
+difference between community pushes, merge requests and the nightly, see
+[ci.md](ci.md).
 
 | Pipeline | Runs the suite as | Report |
 |---|---|---|

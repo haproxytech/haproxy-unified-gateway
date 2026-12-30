@@ -20,9 +20,9 @@ import (
 )
 
 func TestFailureMessageNamesTheJobAndThePipeline(t *testing.T) {
-	msg := failureMessage("conformance-parallel-GW-API-1_7_0:1/1", "https://gitlab.example/pipelines/1")
+	msg := failureMessage("conformance-shared-GW-API-1_7_0:1/1", "https://gitlab.example/pipelines/1")
 
-	assert.Contains(t, msg, "conformance-parallel-GW-API-1_7_0:1/1")
+	assert.Contains(t, msg, "conformance-shared-GW-API-1_7_0:1/1")
 	assert.Contains(t, msg, "https://gitlab.example/pipelines/1")
 }
 

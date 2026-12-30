@@ -65,7 +65,7 @@ func TestBuildPipelineCoversEveryTestExactlyOnce(t *testing.T) {
 // shard, and its forced skips apply even to the shard that owns the test.
 func TestJobSetEnvAndForcedSkipsReachEveryShard(t *testing.T) {
 	jobs := []JobSet{{
-		Name:   "conformance-parallel-GW-API-1_7_0",
+		Name:   "conformance-shared-GW-API-1_7_0",
 		Mode:   "shared",
 		Stage:  "conformance-tests",
 		When:   whenMROrPush,
@@ -91,8 +91,8 @@ func TestJobSetEnvAndForcedSkipsReachEveryShard(t *testing.T) {
 	var parsed map[string]any
 	require.NoError(t, yaml.Unmarshal([]byte(content), &parsed))
 	for _, name := range []string{
-		"conformance-parallel-GW-API-1_7_0:1/2",
-		"conformance-parallel-GW-API-1_7_0:2/2",
+		"conformance-shared-GW-API-1_7_0:1/2",
+		"conformance-shared-GW-API-1_7_0:2/2",
 	} {
 		job, ok := parsed[name].(map[string]any)
 		require.True(t, ok, "job %q missing", name)
@@ -110,28 +110,28 @@ func TestJobSetEnvAndForcedSkipsReachEveryShard(t *testing.T) {
 // failure notification.
 func TestLabelledSetNamesItsResultFilesAndCanNotify(t *testing.T) {
 	jobs := []JobSet{{
-		Name:            "conformance-parallel-GW-API-1_7_0",
+		Name:            "conformance-shared-GW-API-1_7_0",
 		Mode:            "shared",
 		Stage:           "conformance-tests",
 		When:            whenScheduleNightly,
 		Shards:          1,
 		AllowFailure:    true,
-		ShardLabel:      "parallel",
+		ShardLabel:      "shared",
 		NotifyOnFailure: true,
 	}}
 	p := buildPipeline(jobs, sevenTests())
 	require.Len(t, p.Legs, 1)
-	assert.Equal(t, "parallel", p.Legs[0].Label)
+	assert.Equal(t, "shared", p.Legs[0].Label)
 
 	content, err := render(p)
 	require.NoError(t, err)
 	var parsed map[string]any
 	require.NoError(t, yaml.Unmarshal([]byte(content), &parsed))
-	job, ok := parsed["conformance-parallel-GW-API-1_7_0:1/1"].(map[string]any)
+	job, ok := parsed["conformance-shared-GW-API-1_7_0:1/1"].(map[string]any)
 	require.True(t, ok)
 	variables, ok := job["variables"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "parallel", variables["CONFORMANCE_SHARD"])
+	assert.Equal(t, "shared", variables["CONFORMANCE_SHARD"])
 	assert.Equal(t, "shared", variables["HUG_TEST_MODE"])
 	assert.Equal(t, "1", variables["CONFORMANCE_NOTIFY_ON_FAILURE"])
 }
@@ -153,8 +153,8 @@ func TestUnlabelledSetKeepsNumericShardsAndDoesNotNotify(t *testing.T) {
 
 func TestResultLabelAppendsTheShardWhenALabelledSetHasSeveral(t *testing.T) {
 	assert.Equal(t, "3", resultLabel("", 2, 3))
-	assert.Equal(t, "parallel", resultLabel("parallel", 0, 1))
-	assert.Equal(t, "parallel-2", resultLabel("parallel", 1, 3))
+	assert.Equal(t, "shared", resultLabel("shared", 0, 1))
+	assert.Equal(t, "shared-2", resultLabel("shared", 1, 3))
 }
 
 func TestShardTestsDealsRoundRobin(t *testing.T) {
