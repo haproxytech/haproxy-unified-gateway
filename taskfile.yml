@@ -19,7 +19,7 @@ vars:
   YQ: github.com/mikefarah/yq/v4@v4.54.1
   KIND: sigs.k8s.io/kind@v0.33.0
   CLOUD_PROVIDER_KIND: sigs.k8s.io/cloud-provider-kind@v0.12.0
-  CONTROLLER_GEN: sigs.k8s.io/controller-tools/cmd/controller-gen@v0.22.0
+  CONTROLLER_GEN: sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
   CHECK_COMMIT: github.com/haproxytech/check-commit/v5@v5.8.3
   BETTERALIGN: github.com/dkorunic/betteralign/cmd/betteralign@v0.15.3
   STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2
