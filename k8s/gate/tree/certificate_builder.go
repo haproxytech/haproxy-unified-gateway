@@ -147,10 +147,11 @@ func (b *CertificateBuilderImpl) secretsPerVirtualListener(mapSecret2Listeners m
 			if listener == nil || listener.VirtualListenerName == "" {
 				continue
 			}
-			if _, ok := secretsPerVirtualListener[listener.VirtualListenerName]; !ok {
-				secretsPerVirtualListener[listener.VirtualListenerName] = make(map[client.ObjectKey]struct{})
+			vlName := string(listener.VirtualListenerName)
+			if _, ok := secretsPerVirtualListener[vlName]; !ok {
+				secretsPerVirtualListener[vlName] = make(map[client.ObjectKey]struct{})
 			}
-			secretsPerVirtualListener[listener.VirtualListenerName][secretKey] = struct{}{}
+			secretsPerVirtualListener[vlName][secretKey] = struct{}{}
 		}
 	}
 	return secretsPerVirtualListener

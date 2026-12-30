@@ -164,6 +164,10 @@ var gatewayListenerConditionSpellings = map[ListenerConditionVerdict]listenerCon
 		ConditionType:   gatewayv1.ListenerConditionProgrammed,
 		ConditionReason: gatewayv1.ListenerReasonPending,
 	},
+	VerdictPortNotPublished: {
+		ConditionType:   gatewayv1.ListenerConditionProgrammed,
+		ConditionReason: ListenerReasonPortNotPublished,
+	},
 	VerdictNotProgrammable: {
 		ConditionType:   gatewayv1.ListenerConditionProgrammed,
 		ConditionReason: gatewayv1.ListenerReasonInvalid,
@@ -260,6 +264,10 @@ var listenerEntryConditionSpellings = map[ListenerConditionVerdict]listenerCondi
 	VerdictProgrammingPending: {
 		ConditionType:   gatewayv1.ListenerEntryConditionProgrammed,
 		ConditionReason: gatewayv1.ListenerEntryReasonPending,
+	},
+	VerdictPortNotPublished: {
+		ConditionType:   gatewayv1.ListenerEntryConditionProgrammed,
+		ConditionReason: ListenerReasonPortNotPublished,
 	},
 	VerdictNotProgrammable: {
 		ConditionType:   gatewayv1.ListenerEntryConditionProgrammed,

@@ -50,7 +50,7 @@ func newRouteMapsFixture(t *testing.T) *routeMapsFixture {
 	listener := func(name string, protocol gatewayv1.ProtocolType) *tree.Listener {
 		return &tree.Listener{
 			K8sGatewayListener:  &gatewayv1.Listener{Name: gatewayv1.SectionName(name), Protocol: protocol},
-			VirtualListenerName: name,
+			VirtualListenerName: tree.VirtualListenerName(name),
 			AttachedRoutes:      map[client.ObjectKey]struct{}{key: {}},
 		}
 	}

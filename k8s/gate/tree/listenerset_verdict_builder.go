@@ -187,7 +187,9 @@ type listenerSetEntryRollUp struct {
 // configured, and a ListenerSet whose only entry is in that state is not accepted
 // either. Programmation is read from the entry's own Programmed condition: pending
 // until the apply answers, true once it does, and false on an entry the checks
-// refused.
+// refused. A valid entry reported Programmed=False with reason PortNotPublished
+// is waiting for its Gateway Service port to be published, not refused, so it
+// is counted as pending; an apply failure stays false.
 func rollUpListenerSetEntries(parentGw *Gateway, lsKey client.ObjectKey, ownerGeneration int64) listenerSetEntryRollUp {
 	var rollUp listenerSetEntryRollUp
 
@@ -202,6 +204,10 @@ func rollUpListenerSetEntries(parentGw *Gateway, lsKey client.ObjectKey, ownerGe
 				rollUp.programmed++
 			case metav1.ConditionUnknown:
 				rollUp.pending++
+			case metav1.ConditionFalse:
+				if listener.Valid && programmed.Reason == conditions.ListenerReasonPortNotPublished {
+					rollUp.pending++
+				}
 			}
 		}
 
@@ -247,8 +253,9 @@ func forEachListenerDeclaredByListenerSet(parentGw *Gateway, lsKey client.Object
 //   - Programmed is true as soon as one entry is programmed: the API's wording is
 //     "has generated some configuration", so an entry a conflict refuses does not
 //     deny the configuration the others produced. It stays Unknown while entries
-//     are still waiting for HAProxy, and is false with ListenersNotValid only when
-//     nothing could be programmed at all.
+//     are still waiting for HAProxy or for their Gateway Service port to be
+//     published, and is false with ListenersNotValid only when nothing could be
+//     programmed at all.
 //
 // What Accepted counts is validity, not attachment: see entryRollUp.
 func rollUpListenerSetVerdict(treeLs *ListenerSet, rollUp listenerSetEntryRollUp) {

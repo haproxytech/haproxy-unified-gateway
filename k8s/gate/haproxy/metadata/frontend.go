@@ -42,6 +42,7 @@ func (mm *ManagerImpl) FrontendMetaData(vListener *tree.VirtualListener) MetaDat
 		frontendMetadata[kind][client.ObjectKeyFromObject(owner).String()] = K8sObjectInfo{
 			Generation: owner.GetGeneration(),
 			LinkID:     mm.linkID,
+			UID:        owner.GetUID(),
 		}
 	}
 

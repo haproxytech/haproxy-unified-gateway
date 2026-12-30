@@ -94,7 +94,7 @@ var jobChecks = []JobCheck{
 		FailsWhen: "the collector references any selector or calls anything outside the " +
 			"allowed queue operations; the error names the offending reference and line.",
 		Fix: "Keep the collector a minimal queueing loop; apply results to the tree on the " +
-			"batch goroutine during `drainApplyResults`.",
+			"batch goroutine during `applyBatchFeedback`.",
 	},
 	{
 		Title: "Apply order and fault injection",

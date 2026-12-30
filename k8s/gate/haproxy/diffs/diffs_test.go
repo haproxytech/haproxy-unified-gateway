@@ -22,6 +22,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/structured"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -297,4 +298,23 @@ func TestMapPayloadFingerprint(t *testing.T) {
 			t.Errorf("a changed map %s did not change the fingerprint", name)
 		}
 	}
+}
+
+func TestObservedUIDsByOwnerFromFrontend(t *testing.T) {
+	frontend := &models.Frontend{
+		Metadata: makeMetadataKinds(map[string]map[string]any{
+			"Gateway":     {"infra/gw": map[string]any{"Generation": float64(1), "LinkID": "id", "UID": "gw-uid"}},
+			"ListenerSet": {"tenant/ls": map[string]any{"Generation": float64(2), "LinkID": "id", "UID": "ls-uid"}},
+		}),
+	}
+	diffs := HaproxyConfDiffs{
+		Created: structured.Structured{Frontends: map[string]*models.Frontend{"fe": frontend}},
+	}
+
+	got := diffs.ObservedUIDsByOwner()
+
+	require.Equal(t, map[ObservedOwner]types.UID{
+		{Kind: "Gateway", Key: types.NamespacedName{Namespace: "infra", Name: "gw"}}:      "gw-uid",
+		{Kind: "ListenerSet", Key: types.NamespacedName{Namespace: "tenant", Name: "ls"}}: "ls-uid",
+	}, got)
 }

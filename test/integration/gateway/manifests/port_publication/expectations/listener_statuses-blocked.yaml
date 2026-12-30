@@ -1,0 +1,22 @@
+# Gateway.status.listeners while the HUG Service cannot carry the listener port.
+- attachedRoutes: 0
+  conditions:
+  - message: Listener references have been resolved
+    observedGeneration: 1
+    reason: ResolvedRefs
+    status: "True"
+    type: ResolvedRefs
+  - message: "Gateway Service port 8080 is not published: port number is reserved by another Service port"
+    observedGeneration: 1
+    reason: PortNotPublished
+    status: "False"
+    type: Programmed
+  - message: Listener is accepted
+    observedGeneration: 1
+    reason: Accepted
+    status: "True"
+    type: Accepted
+  name: http
+  supportedKinds:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute

@@ -1,0 +1,17 @@
+# The HUG controller Service with the stat port back on its management port, so
+# the controller can publish the Gateway listener port.
+apiVersion: v1
+kind: Service
+metadata:
+  name: hug-controller
+  labels:
+    app.kubernetes.io/name: haproxy-unified-gateway
+spec:
+  type: ClusterIP
+  ports:
+  - name: stat
+    port: 31024
+    targetPort: 31024
+  - name: metrics
+    port: 31060
+    targetPort: 31060

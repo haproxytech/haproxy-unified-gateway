@@ -124,7 +124,7 @@ func (b *RouteMgrImpl) applyHTTPRouteListenerMaps(
 		return
 	}
 	mapsStorage := b.topManager.params.mapsStorage
-	frontendName := b.topManager.getFrontendName(listener.VirtualListenerName)
+	frontendName := b.topManager.getFrontendName(string(listener.VirtualListenerName))
 	listenerRouteExactMap := mapsStorage.GetListenerRouteExactMatchMapFile(frontendName)
 	listenerRouteWildcardMap := mapsStorage.GetListenerRouteWildcardMatchMapFile(frontendName)
 	listenerKeyName := listener.Key().String()
@@ -238,7 +238,7 @@ func (b *RouteMgrImpl) fillMapsForTLSRoutes() {
 				if listener.VirtualListenerName == "" {
 					continue
 				}
-				frontendName := b.topManager.getFrontendName(listener.VirtualListenerName)
+				frontendName := b.topManager.getFrontendName(string(listener.VirtualListenerName))
 				routeValueName := listener.Key().String() + "/" + routeKey.String()
 				routeOrigin := maps.NewRouteOrigin("TLSRoute", listener.Key().String(), routeKey)
 				mapSNIMap := mapsStorage.GetSniMapFile(frontendName)
@@ -286,7 +286,7 @@ func (b *RouteMgrImpl) applyTLSRouteListenerMaps(
 		return
 	}
 	mapsStorage := b.topManager.params.mapsStorage
-	frontendName := b.topManager.getFrontendName(listener.VirtualListenerName)
+	frontendName := b.topManager.getFrontendName(string(listener.VirtualListenerName))
 	listenerRouteExactMap := mapsStorage.GetListenerRouteExactMatchMapFile(frontendName)
 	listenerRouteWildcardMap := mapsStorage.GetListenerRouteWildcardMatchMapFile(frontendName)
 	listenerKeyName := listener.Key().String()
@@ -495,7 +495,7 @@ func (b *RouteMgrImpl) fillMapsForHTTPRoutes() {
 				if listener.VirtualListenerName == "" {
 					continue
 				}
-				frontendName := b.topManager.getFrontendName(listener.VirtualListenerName)
+				frontendName := b.topManager.getFrontendName(string(listener.VirtualListenerName))
 				routeValueName := listener.Key().String() + "/" + routeKey.String()
 				origin := maps.NewRouteOrigin("HTTPRoute", listener.Key().String(), routeKey)
 				mapExact := mapsStorage.GetPathExactMapFile(frontendName)

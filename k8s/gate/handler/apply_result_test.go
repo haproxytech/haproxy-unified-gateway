@@ -14,6 +14,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // recordingConfMgr is the minimum the handler needs from the configuration
@@ -27,9 +28,10 @@ func (*recordingConfMgr) GetDiffs() diffs.HaproxyConfDiffs {
 }
 
 type countingStatusUpdater struct {
+	feedback           diffs.HaproxyConfResult
 	policyPreparations int
 	published          int
-	feedback           diffs.HaproxyConfResult
+	dropUpdates        int
 }
 
 func (*countingStatusUpdater) Start(context.Context) {}
@@ -46,8 +48,13 @@ func (*countingStatusUpdater) PrepareStatusUpdate(context.Context,
 	return nil
 }
 
-func (s *countingStatusUpdater) UpdateStatus(context.Context, status.PreparedStatusUpdates) {
+func (s *countingStatusUpdater) UpdateStatus(context.Context, status.PreparedStatusUpdates) error {
+	if s.dropUpdates > 0 {
+		s.dropUpdates--
+		return status.ErrStatusQueueFull
+	}
 	s.published++
+	return nil
 }
 
 func (s *countingStatusUpdater) PrepareFeedbackStatusUpdate(_ context.Context, result diffs.HaproxyConfResult,
@@ -86,6 +93,14 @@ func newApplyResultTestHandler(updater status.StatusUpdater, results chan diffs.
 func TestApplyResultIsDrainedAndPublished(t *testing.T) {
 	updater := &countingStatusUpdater{}
 	handler := newApplyResultTestHandler(updater, make(chan diffs.HaproxyConfResult))
+	for _, name := range []string{"g1", "g2"} {
+		key := types.NamespacedName{Namespace: "a", Name: name}
+		handler.treeBuilder.GateTree.Gateways[key] = &tree.Gateway{
+			K8sResource: &gatewayv1.Gateway{
+				Namespace: "a", Name: name, Generation: 1,
+			},
+		}
+	}
 	handler.pendingResults = []diffs.HaproxyConfResult{{
 		VirtualListenerNamesWithFrontendPolicy: []string{"http_8080"},
 	}}
@@ -132,6 +147,14 @@ func TestCollectorQueuesResultsAndSignalsTheLoop(t *testing.T) {
 func TestApplyResultsAreMergedIntoOneStatusDispatch(t *testing.T) {
 	updater := &countingStatusUpdater{}
 	handler := newApplyResultTestHandler(updater, make(chan diffs.HaproxyConfResult))
+	for _, name := range []string{"g1", "g2"} {
+		key := types.NamespacedName{Namespace: "a", Name: name}
+		handler.treeBuilder.GateTree.Gateways[key] = &tree.Gateway{
+			K8sResource: &gatewayv1.Gateway{
+				Namespace: "a", Name: name, Generation: 1,
+			},
+		}
+	}
 	handler.pendingResults = []diffs.HaproxyConfResult{
 		{
 			ObservedGenerationsByOwner: diffs.ObservedGenerationsByOwner{

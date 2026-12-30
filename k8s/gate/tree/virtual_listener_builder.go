@@ -85,7 +85,7 @@ func (b *VirtualListenerBuilderImpl) ComputeTreeUpdates() {
 				continue
 			}
 			// Add the listener to the virtual listener
-			listener.VirtualListenerName = virtualListener.Name
+			listener.VirtualListenerName = VirtualListenerName(virtualListener.Name)
 			virtualListener.Listeners = append(virtualListener.Listeners, listener)
 		}
 
