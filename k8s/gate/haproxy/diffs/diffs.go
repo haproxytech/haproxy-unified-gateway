@@ -51,6 +51,10 @@ type HaproxyConfResult struct {
 	// ObservedGenerationsByOwner is the declaring resource -> generation the
 	// attempt carried, so status can skip a spec that moved since.
 	ObservedGenerationsByOwner ObservedGenerationsByOwner
+	// ObservedUIDsByOwner is the declaring resource -> UID the attempt carried,
+	// so a result from a deleted and recreated resource is not applied to its
+	// replacement.
+	ObservedUIDsByOwner map[ObservedOwner]types.UID
 	// FrontendPolicyGenerations is the policy generation each policy
 	// configuration decision was taken at, echoed for status staleness checks.
 	FrontendPolicyGenerations map[types.NamespacedName]int64
@@ -144,6 +148,20 @@ func (c HaproxyConfDiffs) ObservedGenerationsByOwner() ObservedGenerationsByOwne
 	}
 	for _, fe := range c.Updated.Frontends {
 		extractObservedGenerationsFromFrontend(fe, result)
+	}
+	return result
+}
+
+// ObservedUIDsByOwner builds the per-resource UIDs from the metadata of all
+// Created and Updated frontends. Its keys are the same owners as
+// ObservedGenerationsByOwner, extracted from the same frontend metadata.
+func (c HaproxyConfDiffs) ObservedUIDsByOwner() map[ObservedOwner]types.UID {
+	result := make(map[ObservedOwner]types.UID)
+	for _, fe := range c.Created.Frontends {
+		extractObservedUIDsFromFrontend(fe, result)
+	}
+	for _, fe := range c.Updated.Frontends {
+		extractObservedUIDsFromFrontend(fe, result)
 	}
 	return result
 }
@@ -295,6 +313,37 @@ func extractObservedGenerationsFromMetadata(
 			if !alreadyRecorded || int64(generationAsFloat) > generationSeenBefore {
 				generationsSeenSoFar[owner] = int64(generationAsFloat)
 			}
+		}
+	}
+}
+
+func extractObservedUIDsFromFrontend(frontend *models.Frontend, uidsByOwner map[ObservedOwner]types.UID) {
+	if frontend == nil {
+		return
+	}
+	hugMetadata, ok := frontend.Metadata[metadata.UnifiedGatewayMetaDataKey]
+	if !ok {
+		return
+	}
+	serializedMetadata, err := json.Marshal(hugMetadata)
+	if err != nil {
+		return
+	}
+	var ownersByKind map[string]map[string]map[string]any
+	if err := json.Unmarshal(serializedMetadata, &ownersByKind); err != nil {
+		return
+	}
+	for ownerKind, ownersOfThatKind := range ownersByKind {
+		for ownerKey, ownerFields := range ownersOfThatKind {
+			uidString, ok := ownerFields["UID"].(string)
+			if !ok || uidString == "" {
+				continue
+			}
+			namespacedName := parseNamespacedName(ownerKey)
+			if namespacedName == (types.NamespacedName{}) {
+				continue
+			}
+			uidsByOwner[ObservedOwner{Kind: gatewayv1.Kind(ownerKind), Key: namespacedName}] = types.UID(uidString)
 		}
 	}
 }

@@ -90,7 +90,7 @@ func TestListenerSetAttachedRoutesFollowRouteOnlyChanges(t *testing.T) {
 	cs.GateTree.UpdateListenerProgrammedConditions(logger, tree.ObservedGenerationsByOwner{
 		{Kind: tree.OwnerKindGateway, Key: gwKey}:     1,
 		{Kind: tree.OwnerKindListenerSet, Key: lsKey}: 1,
-	}, nil)
+	}, nil, nil, tree.ListenerFeedbackApply)
 
 	parent := func(section string) gatewayv1.ParentReference {
 		return gatewayv1.ParentReference{Kind: new(gatewayv1.Kind("ListenerSet")), Name: "ls", SectionName: new(gatewayv1.SectionName(section))}

@@ -63,9 +63,12 @@ type StatusUpdater interface {
 		frontendPolicies map[types.NamespacedName]*v3.FrontendPolicy) PreparedStatusUpdates
 	// UpdateStatus dispatches a previously prepared batch of writes to the
 	// background goroutine. Any stale pending batch is replaced by the new one.
-	UpdateStatus(ctx context.Context, updates PreparedStatusUpdates)
+	// It returns ErrStatusQueueFull when the queue is full and ctx.Err() when
+	// the context is done.
+	UpdateStatus(ctx context.Context, updates PreparedStatusUpdates) error
 	// PrepareFeedbackStatusUpdate builds status updates for the Programmed conditions of the
-	// listeners the apply reported (already updated by UpdateListenerProgrammedConditions):
+	// listeners the apply reported (already updated by UpdateListenerProgrammedConditions
+	// or ApplyConfirmedPortHolds):
 	// the Gateway's own listeners on the Gateway, the entries on their ListenerSet. Only the
 	// resources present in result.ObservedGenerationsByOwner are updated.
 	PrepareFeedbackStatusUpdate(
@@ -461,19 +464,24 @@ func (s *StatusUpdaterImpl) prepareTCPRouteUpdates(tcpRoutes map[types.Namespace
 // UpdateStatus dispatches a previously prepared batch of writes to the
 // background goroutine. If the channel buffer is full the batch is discarded
 // and a warning is logged so the reconciler never blocks on status writes.
-func (s *StatusUpdaterImpl) UpdateStatus(ctx context.Context, updates PreparedStatusUpdates) {
+var ErrStatusQueueFull = errors.New("status update queue full")
+
+func (s *StatusUpdaterImpl) UpdateStatus(ctx context.Context, updates PreparedStatusUpdates) error {
 	if len(updates) == 0 {
-		return
+		return nil
 	}
 
 	select {
 	case s.updates <- updates:
+		return nil
 	case <-ctx.Done():
+		return ctx.Err()
 	default:
 		s.config.logger.LogAttrs(
 			ctx, slog.LevelWarn,
 			"Status update channel full, discarding update batch",
 		)
+		return ErrStatusQueueFull
 	}
 }
 

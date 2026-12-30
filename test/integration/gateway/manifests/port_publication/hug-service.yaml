@@ -1,0 +1,19 @@
+# The HUG controller Service, identified by its label. Its stat port occupies
+# the Gateway listener's template port, so the controller cannot publish the
+# listener port (reserved Service port number collision) until the Service is
+# fixed by hug-service-fixed.yaml.
+apiVersion: v1
+kind: Service
+metadata:
+  name: hug-controller
+  labels:
+    app.kubernetes.io/name: haproxy-unified-gateway
+spec:
+  type: ClusterIP
+  ports:
+  - name: stat
+    port: 8080
+    targetPort: 31024
+  - name: metrics
+    port: 31060
+    targetPort: 31060

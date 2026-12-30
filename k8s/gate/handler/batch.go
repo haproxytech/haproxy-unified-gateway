@@ -47,9 +47,10 @@ type EventHandler interface {
 	// HandleEventBatch handles a batch of events.
 	// EventBatch can include duplicated events.
 	HandleEventBatch(ctx context.Context, batch events.EventBatch)
-	// ResultsReady is pinged when an apply result is queued. It lets the event
-	// loop run a batch that carries no event so statuses are patched without
-	// waiting for the sync period.
+	// ResultsReady is pinged when an apply result is queued or a Gateway
+	// Service port retry is due. It lets the event loop run a batch that
+	// carries no event so statuses are patched and retries run without waiting
+	// for the sync period.
 	ResultsReady() <-chan struct{}
 }
 
@@ -108,6 +109,49 @@ type GateTreeConfig struct {
 	DisableIPv6 bool
 }
 
+// appliedOwnerOutcome is the latest apply outcome drained for one declaring
+// resource, kept so a listener held from Programmed for an unpublished Gateway
+// Service port can be re-stamped once the port is published, without waiting
+// for another apply. The generation feeds the staleness guard, and uid keeps
+// an outcome from a deleted and recreated resource out of the new instance.
+type appliedOwnerOutcome struct {
+	err        error
+	uid        types.UID
+	generation int64
+}
+
+const (
+	portRetryInitialDelay = 200 * time.Millisecond
+	portRetryMaxDelay     = 5 * time.Second
+)
+
+// portRetryState holds the wake-up timer for retrying a failed Gateway Service
+// port publication.
+// portRetryState holds the retry wake-up timer and backoff. initialDelay and
+// maxDelay are test overrides for the package defaults; they are set before
+// the first schedule.
+type portRetryState struct {
+	timer        *time.Timer
+	delay        time.Duration
+	initialDelay time.Duration
+	maxDelay     time.Duration
+	mu           sync.Mutex
+}
+
+func (r *portRetryState) initial() time.Duration {
+	if r.initialDelay > 0 {
+		return r.initialDelay
+	}
+	return portRetryInitialDelay
+}
+
+func (r *portRetryState) max() time.Duration {
+	if r.maxDelay > 0 {
+		return r.maxDelay
+	}
+	return portRetryMaxDelay
+}
+
 // eventHandlerImpl implements EventHandler.
 // eventHandlerImpl is responsible for:
 // - Reconciling the Gateway API and Kubernetes built-in resources with the HAProxy configuration.
@@ -119,12 +163,23 @@ type eventHandlerImpl struct {
 	hugServiceReconciler *hugservice.ServiceReconciler
 	logger               *slog.Logger
 	resultsReady         chan struct{}
-	treeBuilder          GateTreeBuilder
-	pendingResults       []diffs.HaproxyConfResult
-	config               GateTreeConfig
-	statusOnce           sync.Once
-	applyResultsOnce     sync.Once
-	resultsMu            sync.Mutex
+	// appliedOutcomes remembers the latest apply result per declaring resource.
+	appliedOutcomes map[tree.ObservedOwner]appliedOwnerOutcome
+	// portPublication holds the ports the latest reconcile of the HUG Services
+	// could not confirm, with the reason reported on their listeners. It is
+	// replaced, never mutated, so tree readers can use it without a copy.
+	portPublication       tree.UnpublishedPorts
+	pendingResults        []diffs.HaproxyConfResult
+	treeBuilder           GateTreeBuilder
+	config                GateTreeConfig
+	portRetry             portRetryState
+	portRetryWatch        sync.Once
+	statusOnce            sync.Once
+	applyResultsOnce      sync.Once
+	resultsMu             sync.Mutex
+	feedbackPending       bool
+	policyFeedbackPending bool
+	portRetryNeeded       bool
 }
 
 // NewEventHandlerImpl creates a new eventHandlerImpl.
@@ -203,8 +258,9 @@ func NewEventHandlerImpl(
 	return handler
 }
 
-// ResultsReady is pinged when an apply result is queued. The event loop runs a
-// batch on it so statuses are patched without waiting for the sync period.
+// ResultsReady is pinged when an apply result is queued or a Gateway Service
+// port retry is due. The event loop runs a batch on it so statuses are patched
+// and retries run without waiting for the sync period.
 func (h *eventHandlerImpl) ResultsReady() <-chan struct{} {
 	return h.resultsReady
 }
@@ -233,30 +289,42 @@ func (h *eventHandlerImpl) collectApplyResults(ctx context.Context) {
 // dispatches one status update per kind (policy status, feedback) for the whole
 // drain. It never waits: a result that arrives later is picked up by the next
 // batch.
+func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
+	h.applyBatchFeedback(ctx, false)
+}
+
+// applyBatchFeedback drains arrived apply results and enforces confirmed
+// Service port holds on every non-early-return call. When publicationChanged
+// (or a previous feedback dispatch was dropped) it also re-stamps remembered
+// outcomes. Both paths share one policy and one feedback status dispatch.
 //
 // Applying each result to the tree in order keeps the latest outcome per owner
 // and preserves owners only an older result named. Dispatching once matters to
 // the API server: every dispatch makes the status worker read each target before
 // it can decide nothing changed.
-func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
+func (h *eventHandlerImpl) applyBatchFeedback(ctx context.Context, publicationChanged bool) {
 	ownercheck.Check(ownercheck.GateTree)
 	h.resultsMu.Lock()
 	results := h.pendingResults
 	h.pendingResults = nil
 	h.resultsMu.Unlock()
-	if len(results) == 0 {
+	if len(results) == 0 && !publicationChanged && len(h.portPublication) == 0 && !h.policyFeedbackPending {
 		return
 	}
 
+	gatetree := h.treeBuilder.GetTree()
 	observedOwners := make(diffs.ObservedGenerationsByOwner)
-	policyTouched := false
+	policyTouched := h.policyFeedbackPending
 	for _, result := range results {
 		h.logger.LogAttrs(ctx, slog.LevelInfo, "[received] HUG => CONTROLLER: haproxy conf update result", slog.Any("result", result))
-		gatetree := h.treeBuilder.GetTree()
-		gatetree.UpdateListenerProgrammedConditions(h.logger, result.ObservedGenerationsByOwner, result.Err)
+		accepted := h.filterObservedOwners(ctx, gatetree, result)
+		gatetree.UpdateListenerProgrammedConditions(h.logger, accepted, result.Err, h.portPublication, tree.ListenerFeedbackApply)
 		gatetree.PrepareFrontendPolicyProgrammedConditionsAfterApply(
 			result.VirtualListenerNamesWithFrontendPolicy, result.FrontendPolicyGenerations, result.Err)
-		for owner, generation := range result.ObservedGenerationsByOwner {
+		for owner, generation := range accepted {
+			if !h.recordAppliedOutcome(ctx, gatetree, owner, generation, result.Err) {
+				continue
+			}
 			if previous, recorded := observedOwners[owner]; !recorded || generation > previous {
 				observedOwners[owner] = generation
 			}
@@ -266,15 +334,43 @@ func (h *eventHandlerImpl) drainApplyResults(ctx context.Context) {
 		}
 	}
 
-	gatetree := h.treeBuilder.GetTree()
-	if policyTouched {
-		h.statusUpdater.UpdateStatus(ctx, h.statusUpdater.PrepareFrontendPolicyStatusUpdate(gatetree.FrontendPolicies))
+	if publicationChanged {
+		for owner, outcome := range h.appliedOutcomes {
+			if _, already := observedOwners[owner]; already {
+				continue
+			}
+			gatetree.UpdateListenerProgrammedConditions(h.logger,
+				diffs.ObservedGenerationsByOwner{owner: outcome.generation}, outcome.err, h.portPublication, tree.ListenerFeedbackReplay)
+			observedOwners[owner] = outcome.generation
+		}
 	}
-	gateways, listenerSets := gatetree.RLockFeedbackView()
-	updates := h.statusUpdater.PrepareFeedbackStatusUpdate(ctx,
-		diffs.HaproxyConfResult{ObservedGenerationsByOwner: observedOwners}, gateways, listenerSets)
-	gatetree.RUnlockFeedbackView()
-	h.statusUpdater.UpdateStatus(ctx, updates)
+	held := gatetree.ApplyConfirmedPortHolds(ctx, h.logger, h.portPublication)
+	h.recordPreservedOutcomes(gatetree, held)
+	for owner, generation := range held {
+		if _, recorded := observedOwners[owner]; !recorded {
+			observedOwners[owner] = generation
+		}
+	}
+
+	if policyTouched {
+		if err := h.statusUpdater.UpdateStatus(ctx, h.statusUpdater.PrepareFrontendPolicyStatusUpdate(gatetree.FrontendPolicies)); err != nil {
+			h.policyFeedbackPending = true
+		} else {
+			h.policyFeedbackPending = false
+		}
+	}
+	if len(observedOwners) > 0 || policyTouched {
+		gateways, listenerSets := gatetree.RLockFeedbackView()
+		updates := h.statusUpdater.PrepareFeedbackStatusUpdate(ctx,
+			diffs.HaproxyConfResult{ObservedGenerationsByOwner: observedOwners}, gateways, listenerSets)
+		gatetree.RUnlockFeedbackView()
+		if err := h.statusUpdater.UpdateStatus(ctx, updates); err != nil {
+			h.feedbackPending = true
+		} else {
+			h.feedbackPending = false
+		}
+	}
+	h.updateRetryState(ctx)
 }
 
 func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.EventBatch) {
@@ -307,6 +403,9 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 	// Build the GateTree
 	h.treeBuilder.buildGateTree()
 	gatetree := h.treeBuilder.GetTree()
+	// Enforce confirmed Service port holds before the ordinary status pass can
+	// publish a preserved Programmed=True restored by a listener rebuild.
+	h.enforcePortHolds(ctx, gatetree)
 
 	// HAProxy Configuration building
 	configStart := time.Now()
@@ -363,12 +462,237 @@ func (h *eventHandlerImpl) HandleEventBatch(ctx context.Context, batch events.Ev
 		}
 	}
 
-	// Reconcile Hug service Ports
-	h.hugServiceReconciler.ReconcilePorts(ctx, gatetree.VirtualListeners)
+	// Reconcile Hug service Ports. A listener is only reported Programmed once
+	// the Service backing its port carries that port, so the outcome gates the
+	// feedback drained here; any apply result is status feedback only and
+	// nothing above depends on it.
+	h.syncServicePortsAndFeedback(ctx, gatetree)
+}
 
-	// Apply the results that arrived while this batch ran. The result is only
-	// status feedback; nothing above depends on it.
-	h.drainApplyResults(ctx)
+// syncServicePortsAndFeedback runs the batch tail in order: reconcile the
+// Service ports, drain apply results against the new publication state, and
+// republish feedback when the unpublished-port map changed or a previous
+// feedback status dispatch was dropped.
+func (h *eventHandlerImpl) syncServicePortsAndFeedback(ctx context.Context, gatetree *tree.GateTree) {
+	publicationChanged := h.reconcileServicePorts(ctx, gatetree)
+	if h.feedbackPending {
+		publicationChanged = true
+	}
+	h.applyBatchFeedback(ctx, publicationChanged)
+}
+
+// reconcileServicePorts reconciles the HUG Services against the VirtualListeners
+// and records which ports could not be confirmed published. A retryable failure
+// (failed publish, list failure, or a patch failure with no missing listener
+// port) arms a retry that wakes the event loop; permanent failures do not. A
+// change in the unpublished-port map returns true so the remembered apply
+// outcomes are re-stamped and feedback republished.
+func (h *eventHandlerImpl) reconcileServicePorts(ctx context.Context, gatetree *tree.GateTree) bool {
+	h.pruneAppliedOutcomes(gatetree)
+	publication, retryNeeded, verified := h.hugServiceReconciler.ReconcilePorts(ctx, gatetree.VirtualListeners)
+	publication = retainConfirmedHolds(h.portPublication, publication, verified)
+	changed := !h.portPublication.Equal(publication)
+	h.portPublication = publication
+	h.portRetryNeeded = retryNeeded || publication.RequiresRetry()
+	h.updateRetryState(ctx)
+	return changed
+}
+
+// retainConfirmedHolds keeps a previously confirmed (or permanent) port hold
+// when the current reconcile could not verify the Service state, so an
+// unconfirmed read cannot erase a confirmed absence and let a stale preserved
+// Programmed=True come back. A verified reconcile replaces the state.
+func retainConfirmedHolds(previous, current tree.UnpublishedPorts, verified bool) tree.UnpublishedPorts {
+	if verified {
+		return current
+	}
+	if len(current) == 0 {
+		return previous
+	}
+	merged := make(tree.UnpublishedPorts, len(current))
+	for name, port := range current {
+		if port.Kind() == tree.UnpublishedUnconfirmed {
+			if prev, ok := previous[name]; ok && prev.Kind() != tree.UnpublishedUnconfirmed {
+				merged[name] = prev
+				continue
+			}
+		}
+		merged[name] = port
+	}
+	return merged
+}
+
+func (h *eventHandlerImpl) updateRetryState(ctx context.Context) {
+	if h.portRetryNeeded || h.feedbackPending || h.policyFeedbackPending {
+		h.schedulePortRetry(ctx)
+		return
+	}
+	h.clearPortRetry()
+}
+
+// schedulePortRetry arms the retry wake-up. ctx is the EventLoop's long-lived
+// context: cancelling it stops the pending timer through portRetryWatch.
+func (h *eventHandlerImpl) schedulePortRetry(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	h.portRetryWatch.Do(func() { context.AfterFunc(ctx, h.clearPortRetry) })
+	h.portRetry.mu.Lock()
+	defer h.portRetry.mu.Unlock()
+	if h.portRetry.timer != nil {
+		return
+	}
+	delay := h.portRetry.delay
+	if delay == 0 {
+		delay = h.portRetry.initial()
+	}
+	h.portRetry.delay = min(delay*2, h.portRetry.max())
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		h.portRetry.mu.Lock()
+		current := h.portRetry.timer == timer
+		if current {
+			h.portRetry.timer = nil
+		}
+		h.portRetry.mu.Unlock()
+		if !current || ctx.Err() != nil {
+			return
+		}
+		select {
+		case h.resultsReady <- struct{}{}:
+		default:
+		}
+	})
+	h.portRetry.timer = timer
+}
+
+func (h *eventHandlerImpl) clearPortRetry() {
+	h.portRetry.mu.Lock()
+	defer h.portRetry.mu.Unlock()
+	if h.portRetry.timer != nil {
+		h.portRetry.timer.Stop()
+		h.portRetry.timer = nil
+	}
+	h.portRetry.delay = 0
+}
+
+// ownerResource returns the current API object of the resource declaring an
+// owner's listeners, or nil when it is absent from the tree.
+func ownerResource(gatetree *tree.GateTree, owner tree.ObservedOwner) client.Object {
+	switch owner.Kind {
+	case tree.OwnerKindGateway:
+		if gw := gatetree.Gateways[owner.Key]; gw != nil && gw.K8sResource != nil {
+			return gw.K8sResource
+		}
+	case tree.OwnerKindListenerSet:
+		if ls := gatetree.ListenerSets[owner.Key]; ls != nil && ls.K8sResource != nil {
+			return ls.K8sResource
+		}
+	}
+	return nil
+}
+
+// enforcePortHolds applies confirmed Service port holds to the freshly built
+// tree before the ordinary status pass can publish a preserved Programmed=True
+// restored by a listener rebuild, and remembers the preserved success for
+// recovery.
+func (h *eventHandlerImpl) enforcePortHolds(ctx context.Context, gatetree *tree.GateTree) {
+	held := gatetree.ApplyConfirmedPortHolds(ctx, h.logger, h.portPublication)
+	h.recordPreservedOutcomes(gatetree, held)
+}
+
+func (h *eventHandlerImpl) recordPreservedOutcomes(gatetree *tree.GateTree, held diffs.ObservedGenerationsByOwner) {
+	for owner, generation := range held {
+		if _, recorded := h.appliedOutcomes[owner]; recorded {
+			continue
+		}
+		res := ownerResource(gatetree, owner)
+		if res == nil {
+			continue
+		}
+		if h.appliedOutcomes == nil {
+			h.appliedOutcomes = make(map[tree.ObservedOwner]appliedOwnerOutcome)
+		}
+		h.appliedOutcomes[owner] = appliedOwnerOutcome{generation: generation, uid: res.GetUID()}
+	}
+}
+
+// filterObservedOwners keeps only owners whose live resource still exists, is
+// not older than the result generation, and (when the result carries a UID)
+// has the same UID. This prevents an in-flight result for a deleted or
+// recreated resource from stamping its replacement.
+func (h *eventHandlerImpl) filterObservedOwners(ctx context.Context, gatetree *tree.GateTree, result diffs.HaproxyConfResult) diffs.ObservedGenerationsByOwner {
+	accepted := make(diffs.ObservedGenerationsByOwner, len(result.ObservedGenerationsByOwner))
+	for owner, generation := range result.ObservedGenerationsByOwner {
+		res := ownerResource(gatetree, owner)
+		if res == nil {
+			h.logDroppedOutcome(ctx, owner, generation, "Dropping apply result for an owner absent from the tree", nil)
+			continue
+		}
+		if generation > res.GetGeneration() {
+			h.logDroppedOutcome(ctx, owner, generation, "Dropping apply result from an earlier resource instance", res)
+			continue
+		}
+		if uid, ok := result.ObservedUIDsByOwner[owner]; ok && uid != res.GetUID() {
+			h.logDroppedOutcome(ctx, owner, generation, "Dropping apply result from a previous resource instance", res)
+			continue
+		}
+		accepted[owner] = generation
+	}
+	return accepted
+}
+
+func (h *eventHandlerImpl) logDroppedOutcome(ctx context.Context, owner tree.ObservedOwner, generation int64, msg string, res client.Object) {
+	attrs := []slog.Attr{
+		logging.LogAttrKey(owner.Key),
+		slog.Any("ownerKind", owner.Kind),
+		slog.Int64("generation", generation),
+	}
+	if res != nil {
+		attrs = append(attrs,
+			slog.Int64("resourceGeneration", res.GetGeneration()),
+			slog.String("resourceUID", string(res.GetUID())),
+		)
+	}
+	h.logger.LogAttrs(ctx, slog.LevelWarn, msg, attrs...)
+}
+
+// pruneAppliedOutcomes drops remembered outcomes whose declaring resource was
+// deleted, recreated (different UID), or reset to a lower generation.
+func (h *eventHandlerImpl) pruneAppliedOutcomes(gatetree *tree.GateTree) {
+	for owner, outcome := range h.appliedOutcomes {
+		res := ownerResource(gatetree, owner)
+		if res == nil || res.GetUID() != outcome.uid || res.GetGeneration() < outcome.generation {
+			delete(h.appliedOutcomes, owner)
+		}
+	}
+}
+
+func (h *eventHandlerImpl) recordAppliedOutcome(ctx context.Context, gatetree *tree.GateTree, owner tree.ObservedOwner, generation int64, applyErr error) bool {
+	res := ownerResource(gatetree, owner)
+	if res == nil {
+		h.logDroppedOutcome(ctx, owner, generation, "Dropping apply outcome for an owner absent from the tree", nil)
+		return false
+	}
+	// A result whose generation is ahead of the live resource belongs to an
+	// earlier instance of the same name (its generation counter reset).
+	if generation > res.GetGeneration() {
+		h.logDroppedOutcome(ctx, owner, generation, "Dropping apply outcome from an earlier resource instance", res)
+		return false
+	}
+	uid := res.GetUID()
+	if existing, recorded := h.appliedOutcomes[owner]; recorded {
+		if existing.uid != uid {
+			delete(h.appliedOutcomes, owner)
+		} else if generation < existing.generation {
+			return false
+		}
+	}
+	if h.appliedOutcomes == nil {
+		h.appliedOutcomes = make(map[tree.ObservedOwner]appliedOwnerOutcome)
+	}
+	h.appliedOutcomes[owner] = appliedOwnerOutcome{generation: generation, err: applyErr, uid: uid}
+	return true
 }
 
 // ingressStatusItems snapshots the watched Ingresses with their current

@@ -16,6 +16,7 @@ package metadata
 import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	utilsk8s "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/utils-k8s"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
@@ -29,6 +30,7 @@ type (
 
 type K8sObjectInfo struct {
 	LinkID     string
+	UID        types.UID
 	Generation int64
 }
 

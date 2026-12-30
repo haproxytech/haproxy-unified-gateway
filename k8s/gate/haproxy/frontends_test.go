@@ -19,12 +19,15 @@ import (
 	"testing"
 
 	"github.com/haproxytech/client-native/v6/models"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage/maps"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/protocols"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -376,4 +379,37 @@ func TestUnchangedVirtualListenerRefillsListenerMaps(t *testing.T) {
 		want += len(entry.DesiredValue)
 	}
 	require.Equal(t, 1, want, "an unchanged virtual listener must refill its listener maps")
+}
+
+// A listener held from Programmed because its Gateway Service port is not
+// published is reported Programmed=False. Only Programmed=Unknown asks for a
+// reprogram, so an unchanged frontend carrying such a listener must not be
+// submitted again: otherwise a persistent Service patch failure loops applies.
+func TestPortNotPublishedListenerDoesNotReprogramUnchangedFrontend(t *testing.T) {
+	mgr := newTestHaproxyConfMgr(t)
+	const vlName = "http_8080"
+	programmedType := generic.ConditionType(gatewayv1.ListenerConditionProgrammed)
+	vListener := tree.NewVirtualListener(protocols.ProtocolCategoryInsecure, 8080)
+	vListener.Listeners = []*tree.Listener{{
+		K8sGatewayListener: &gatewayv1.Listener{
+			Name: "http", Port: 8080, Protocol: gatewayv1.HTTPProtocolType,
+		},
+		VirtualListenerName: vlName,
+		Conditions: generic.Conditions{
+			programmedType: {
+				Type: programmedType, Status: metav1.ConditionFalse,
+				Reason:  conditions.ListenerReasonPortNotPublished,
+				Message: "Gateway Service port 8080 is not published",
+			},
+		},
+	}}
+	vListener.Status = store.StatusUpserted
+	mgr.controllerStore.GateTree.VirtualListeners = map[string]*tree.VirtualListener{vlName: vListener}
+
+	require.NoError(t, mgr.upsertFrontends(vlName, vListener))
+	mgr.configuration.resetDiffs()
+
+	require.NoError(t, mgr.upsertFrontends(vlName, vListener))
+	require.Empty(t, mgr.configuration.diffs.Updated.Frontends,
+		"Programmed=False must not force an update of an unchanged frontend")
 }

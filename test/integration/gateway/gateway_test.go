@@ -16,11 +16,15 @@
 package gateway
 
 import (
+	"fmt"
 	"path"
 	"testing"
+	"time"
 
 	"github.com/haproxytech/haproxy-unified-gateway/test/integration/utils"
 	"github.com/stretchr/testify/suite"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // Adding GatewayTestSuite, just to be able to debug directly
@@ -202,4 +206,74 @@ func (s *GatewayTestSuite) Test_Gateway_conflict_0_listener_ok() {
 	frontendsExpectationsPath := path.Join(expectationsPath, "frontends")
 	expectedFrontends := []string{}
 	s.ExpectFrontends(s.IntTest().Ctx, frontendsExpectationsPath, expectedFrontends)
+}
+
+// A listener on a new port must be published on the HUG Service before the
+// Gateway reports that listener Programmed. The first Service fixture makes the
+// listener port collide with the reserved stat port, so publication is blocked
+// deterministically until hug-service-fixed.yaml updates the Service.
+func (s *GatewayTestSuite) Test_Gateway_ListenerPortPublishedOnService() {
+	fixturePath := path.Join(utils.GetCRDFixturePath(), "port_publication")
+	initialManifests := []string{"gatewayclass.yaml", "gateway.yaml", "hug-service.yaml"}
+	s.CreateFixtures(fixturePath, initialManifests)
+	defer s.CleanupFixtures(fixturePath, initialManifests)
+
+	ctx := s.IntTest().Ctx
+	svcKey := types.NamespacedName{Namespace: s.IntTest().Namespace, Name: "hug-controller"}
+	expectedPort := int32(s.IntTest().PortMap[8080])
+	waitServicePorts := func(expected []struct {
+		name   string
+		port   int32
+		target int32
+	}, msg string,
+	) {
+		ok := utils.WaitFor(ctx, time.Second, 30*time.Second, func() bool {
+			svc := &corev1.Service{}
+			if err := s.IntTest().Client.Get(ctx, svcKey, svc); err != nil {
+				return false
+			}
+			if len(svc.Spec.Ports) != len(expected) {
+				return false
+			}
+			for i, want := range expected {
+				got := svc.Spec.Ports[i]
+				if got.Name != want.name || got.Port != want.port || got.TargetPort.IntValue() != int(want.target) {
+					return false
+				}
+			}
+			return true
+		})
+		s.Require().True(ok, msg)
+	}
+
+	expectationsPath := path.Join(fixturePath, "expectations")
+	expectedConditions := s.YamlToConditions(path.Join(expectationsPath, "conditions.yaml"))
+
+	// Publication is blocked: the Service keeps its reserved stat port on the
+	// listener port and the listener reports PortNotPublished.
+	waitServicePorts([]struct {
+		name   string
+		port   int32
+		target int32
+	}{
+		{name: "stat", port: expectedPort, target: 31024},
+		{name: "metrics", port: 31060, target: 31060},
+	}, "the blocked HUG Service must keep its reserved stat port")
+	blockedStatuses := s.YamlToListenerStatuses(path.Join(expectationsPath, "listener_statuses-blocked.yaml"))
+	s.ExpectGatewayStatus(ctx, s.IntTest().Namespace, "gateway", expectedConditions, blockedStatuses)
+
+	// Fix the Service: the controller publishes the listener port and the
+	// listener becomes Programmed.
+	s.CreateFixtures(fixturePath, []string{"hug-service-fixed.yaml"})
+	waitServicePorts([]struct {
+		name   string
+		port   int32
+		target int32
+	}{
+		{name: "stat", port: 31024, target: 31024},
+		{name: "metrics", port: 31060, target: 31060},
+		{name: fmt.Sprintf("http-%d", expectedPort), port: expectedPort, target: expectedPort},
+	}, "the fixed HUG Service must carry reserved ports plus the listener port")
+	successStatuses := s.YamlToListenerStatuses(path.Join(expectationsPath, "listener_statuses.yaml"))
+	s.ExpectGatewayStatus(ctx, s.IntTest().Namespace, "gateway", expectedConditions, successStatuses)
 }

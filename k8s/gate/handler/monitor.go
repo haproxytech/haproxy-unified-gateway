@@ -145,7 +145,8 @@ func (el *EventLoop) Start(ctx context.Context) error {
 				el.startTimer()
 			}
 		case <-el.handler.ResultsReady():
-			// A result is status feedback only. Run a batch so it is drained
+			// A result is status feedback only, and the same doorbell carries a
+			// Gateway Service port retry due. Run a batch so it is drained
 			// promptly; when a batch is already running, its own drain point
 			// may have passed, so the wake is carried to its end.
 			if !el.GetHandling() {

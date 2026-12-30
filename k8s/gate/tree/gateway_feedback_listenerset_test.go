@@ -17,6 +17,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/generic"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,8 +51,8 @@ func TestProgrammedFeedbackRefreshesTheListenerSetRollUp(t *testing.T) {
 		f.store.Logger,
 		ObservedGenerationsByOwner{{Kind: OwnerKindListenerSet, Key: lsKey}: 11},
 		nil,
-	)
-
+		nil,
+		ListenerFeedbackApply)
 	programmed := conditionOf(t, entry.Conditions, string(gatewayv1.ListenerEntryConditionProgrammed))
 	assert.Equal(t, metav1.ConditionTrue, programmed.Status)
 	assert.Equal(t, int64(11), programmed.ObservedGeneration,
@@ -87,8 +88,8 @@ func TestStaleListenerSetResultDoesNotStampANewerEntry(t *testing.T) {
 		f.store.Logger,
 		ObservedGenerationsByOwner{{Kind: OwnerKindListenerSet, Key: lsKey}: 11},
 		errors.New("stale"),
-	)
-
+		nil,
+		ListenerFeedbackApply)
 	programmed := conditionOf(t, entry.Conditions, string(gatewayv1.ListenerEntryConditionProgrammed))
 	assert.Equal(t, metav1.ConditionTrue, programmed.Status,
 		"a stale result stamped a newer spec")
@@ -99,7 +100,8 @@ func TestStaleListenerSetResultDoesNotStampANewerEntry(t *testing.T) {
 		f.store.Logger,
 		ObservedGenerationsByOwner{{Kind: OwnerKindListenerSet, Key: lsKey}: 12},
 		errors.New("current"),
-	)
+		nil,
+		ListenerFeedbackApply)
 	programmed = conditionOf(t, entry.Conditions, string(gatewayv1.ListenerEntryConditionProgrammed))
 	assert.Equal(t, metav1.ConditionFalse, programmed.Status)
 }
@@ -144,8 +146,8 @@ func TestProgrammedFeedbackReachesAnEntryAttachedInTheSameCycle(t *testing.T) {
 		f.store.Logger,
 		ObservedGenerationsByOwner{{Kind: OwnerKindListenerSet, Key: lsKey}: 1},
 		nil,
-	)
-
+		nil,
+		ListenerFeedbackApply)
 	programmed := conditionOf(t, entry.Conditions, string(gatewayv1.ListenerEntryConditionProgrammed))
 	assert.Equal(t, metav1.ConditionTrue, programmed.Status,
 		"the entry the apply programmed has to be stamped")
@@ -157,4 +159,61 @@ func TestProgrammedFeedbackReachesAnEntryAttachedInTheSameCycle(t *testing.T) {
 	assert.Equal(t, metav1.ConditionTrue,
 		conditionOf(t, treeLs.Entries[0].Conditions, string(gatewayv1.ListenerEntryConditionProgrammed)).Status,
 		"including in the entries the status publishes")
+}
+
+// An entry held by an unpublished Gateway Service port is a valid entry
+// waiting for publication, not a refused one: it reports Programmed=False
+// (PortNotPublished) and the ListenerSet stays Pending rather than being
+// refused.
+func TestUnpublishedServicePortHoldsListenerSetEntryPending(t *testing.T) {
+	f := newVerdictFixture(t, true)
+	lsKey := client.ObjectKey{Namespace: "tenant", Name: "ls"}
+	f.addListenerSet("tenant", "ls", attachmentAllowed, 11, "http")
+	entry := f.addContributedEntry("tenant", "ls", "http", true, metav1.ConditionUnknown)
+	entry.Valid = true
+	entry.VirtualListenerName = "http_8080"
+	f.builder.ComputeTreeUpdates()
+
+	f.store.GateTree.UpdateListenerProgrammedConditions(
+		f.store.Logger,
+		ObservedGenerationsByOwner{{Kind: OwnerKindListenerSet, Key: lsKey}: 11},
+		nil,
+		UnpublishedPorts{"http_8080": NewUnpublishedPort(8080, errors.New("missing"), UnpublishedConfirmedMissing)},
+		ListenerFeedbackApply)
+
+	programmed := conditionOf(t, entry.Conditions, string(gatewayv1.ListenerEntryConditionProgrammed))
+	assert.Equal(t, metav1.ConditionFalse, programmed.Status)
+	assert.Equal(t, conditions.ListenerReasonPortNotPublished, programmed.Reason)
+
+	treeLs := f.store.GateTree.ListenerSets[lsKey]
+	assert.Equal(t, metav1.ConditionUnknown,
+		conditionOf(t, treeLs.Conditions, string(gatewayv1.ListenerSetConditionProgrammed)).Status,
+		"the entry waits for its Service port, so the ListenerSet stays pending, not refused")
+}
+
+// An apply failure on a valid entry is a failure, not a pending Service port:
+// the ListenerSet must not report Programmed=Unknown for it.
+func TestApplyFailureKeepsListenerSetNotProgrammed(t *testing.T) {
+	f := newVerdictFixture(t, true)
+	lsKey := client.ObjectKey{Namespace: "tenant", Name: "ls"}
+	f.addListenerSet("tenant", "ls", attachmentAllowed, 11, "http")
+	entry := f.addContributedEntry("tenant", "ls", "http", true, metav1.ConditionUnknown)
+	entry.Valid = true
+	f.builder.ComputeTreeUpdates()
+
+	f.store.GateTree.UpdateListenerProgrammedConditions(
+		f.store.Logger,
+		ObservedGenerationsByOwner{{Kind: OwnerKindListenerSet, Key: lsKey}: 11},
+		errors.New("apply failed"),
+		nil,
+		ListenerFeedbackApply)
+
+	programmed := conditionOf(t, entry.Conditions, string(gatewayv1.ListenerEntryConditionProgrammed))
+	assert.Equal(t, metav1.ConditionFalse, programmed.Status)
+
+	treeLs := f.store.GateTree.ListenerSets[lsKey]
+	listenerSetProgrammed := conditionOf(t, treeLs.Conditions, string(gatewayv1.ListenerSetConditionProgrammed))
+	assert.Equal(t, metav1.ConditionFalse, listenerSetProgrammed.Status)
+	assert.Equal(t, string(gatewayv1.ListenerSetReasonListenersNotValid), listenerSetProgrammed.Reason)
+	assert.Equal(t, "One or more listeners of this ListenerSet are not programmed", listenerSetProgrammed.Message)
 }

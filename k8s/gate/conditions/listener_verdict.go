@@ -110,10 +110,22 @@ const (
 	// VerdictProgrammingPending is the listener being accepted, with HAProxy not
 	// reflecting it yet.
 	VerdictProgrammingPending ListenerConditionVerdict = "ProgrammingPending"
+	// VerdictPortNotPublished is the listener configured in HAProxy whose port
+	// is not published on the Gateway Service, or could not be confirmed to be
+	// published, so traffic to the Gateway address may not reach it yet. It is reported Programmed=False and not Pending:
+	// Programmed=Unknown asks the frontend builder to reprogram an unchanged
+	// frontend, which would loop while the Service failure persists.
+	VerdictPortNotPublished ListenerConditionVerdict = "PortNotPublished"
 	// VerdictNotProgrammable is the listener not being configured in HAProxy
 	// because one of the checks above rejected it.
 	VerdictNotProgrammable ListenerConditionVerdict = "NotProgrammable"
 )
+
+// ListenerReasonPortNotPublished is the Reason rendered for
+// VerdictPortNotPublished in both listener vocabularies. It differs from
+// ListenerReasonInvalid so the ListenerSet roll-up can tell a Service port
+// hold apart from an apply failure.
+const ListenerReasonPortNotPublished = "PortNotPublished"
 
 // listenerConditionVerdicts is every verdict, so that the rendering tables can be checked
 // for completeness. A verdict absent from this list is invisible to that check, so
@@ -134,6 +146,7 @@ var listenerConditionVerdicts = []ListenerConditionVerdict{
 	VerdictSeveralConflicts,
 	VerdictProgrammed,
 	VerdictProgrammingPending,
+	VerdictPortNotPublished,
 	VerdictNotProgrammable,
 }
 
@@ -159,6 +172,7 @@ var listenerConditionVerdictStatuses = map[ListenerConditionVerdict]metav1.Condi
 	VerdictSeveralConflicts:   metav1.ConditionTrue,
 	VerdictProgrammed:         metav1.ConditionTrue,
 	VerdictProgrammingPending: metav1.ConditionUnknown,
+	VerdictPortNotPublished:   metav1.ConditionFalse,
 	VerdictNotProgrammable:    metav1.ConditionFalse,
 }
 
@@ -190,6 +204,7 @@ var listenerConditionVerdictMessages = map[ListenerConditionVerdict]string{
 	VerdictRefsResolved:       "Listener references have been resolved",
 	VerdictProgrammed:         "Listener is programmed in Haproxy",
 	VerdictProgrammingPending: "Listener is pending Haproxy programmation",
+	VerdictPortNotPublished:   "Listener port is not published on the Gateway Service",
 	VerdictNotProgrammable:    "Listener is invalid",
 }
 

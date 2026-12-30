@@ -192,6 +192,7 @@ func (h *AppManagerImpl) emitResult(set diffs.HaproxyConfDiffs, err error) {
 		AttemptID:                              h.attemptID.Add(1),
 		Err:                                    err,
 		ObservedGenerationsByOwner:             set.ObservedGenerationsByOwner(),
+		ObservedUIDsByOwner:                    set.ObservedUIDsByOwner(),
 		VirtualListenerNamesWithFrontendPolicy: slices.Clone(set.VirtualListenerNamesWithFrontendPolicy),
 		FrontendPolicyGenerations:              maps.Clone(set.FrontendPolicyGenerations),
 	}

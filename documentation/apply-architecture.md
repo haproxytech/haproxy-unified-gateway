@@ -31,8 +31,9 @@ how to fix them — are described in
   The EventLoop starts a fresh one per batch but serializes them, so only one
   exists at a time.
 - There are **two doorbells**, and they wake different components:
-  - `resultsReady` (cap 1): result collector → GATE EventLoop, "a result is
-    queued, run a batch".
+  - `resultsReady` (cap 1): result collector or the Gateway Service port retry
+    timer → GATE EventLoop, "a result is queued (or a Service port publish must
+    be retried), run a batch".
   - `wake` (cap 1): APPLIER (applier) receive loop / timer → APPLIER
     (applier) worker, "re-read the queue".
 
@@ -45,21 +46,23 @@ how to fix them — are described in
 |   ComputeDiffs -> diff set                  |      |                                          |
 |   PrepareStatusUpdate -> status queue       |      |                                          |
 |   send diff --------------------------------+----->| (1) enqueue(d); wake (2)                 |
-|                                             |      +--------------------+----------------------+
-|   drain pendingResults -> status queue  (4) |                          | (2) wake
-|     ^                                       |                          v
-+-----|---------------------------------------+      +------------------------------------------+
-      | pull (4)                                      | worker: merge/retry/apply                |
-      |                                               |   files -> cfg -> runtime                |
-      v                                               |   emit result (3)                        |
-+-----+-----------------------------+  append (3b)   +---------------------+---------------------+
-| pendingResults                    |<----------------| RESULT COLLECTOR goroutine (Gate)         |
-| shared slice, mutex               |                 |   ApplyResultChannel (64)                 |
-+-----------------------------------+                 |   ping resultsReady (5)                   |
-                                                      +---------------------+---------------------+
-                                                                           | (5)
-                                          resultsReady wakes the GATE EventLoop;
-                                          a later batch pulls pendingResults (4).
+|                                             |      |                                          |
+|   syncServicePortsAndFeedback -> status (4) |      | worker: merge/retry/apply                |
+|     ^                                       |      |   files -> cfg -> runtime                |
+|     |                                       |      |   emit result (3) -------------------+    |
++-----|---------------------------------------+      +-------------------------------------|----+
+      |                                                                                    |
+      |   +----------------------------------------------+                                 |
+      |   | RESULT COLLECTOR goroutine (Gate)            |<--------------------------------+
+      |   |   ApplyResultChannel (64)                    |
+      |   |   append pendingResults (3b), ping (5)       |
+      |   +----------------------------------------------+
+      |                         |
+      |                         v
+      |   +-----------------------------------+
+      +---| pendingResults                    |
+          | shared slice, mutex               |
+          +-----------------------------------+
 ```
 
 Separately, in the APPLIER (applier) lane:
@@ -77,11 +80,12 @@ The numbered arrows:
    collector (a different goroutine) receives it, appends it to
    `pendingResults` (3b), and pings `resultsReady` (5).
 4. **Pull, not push.** The EventLoop, running a later batch, swaps
-   `pendingResults` under the mutex and dispatches status. The collector never
-   calls into the Gate side. A batch runs on a goroutine the EventLoop starts,
-   but the loop serializes batches with the `handling` flag and the
-   `handlingDone` handshake: that, not goroutine identity, is what keeps the
-   GateTree single-owner.
+   `pendingResults` under the mutex in `applyBatchFeedback` (after
+   `syncServicePortsAndFeedback` reconciles Service ports) and dispatches
+   status. The collector never calls into the Gate side. A batch runs on a
+   goroutine the EventLoop starts, but the loop serializes batches with the
+   `handling` flag and the `handlingDone` handshake: that, not goroutine
+   identity, is what keeps the GateTree single-owner.
 5. `resultsReady` (cap 1) is the doorbell that makes the EventLoop run that
    later batch; it coalesces.
 6. The 1-minute pending-removal timer only rings `wake`; the retry itself runs
@@ -95,6 +99,7 @@ The numbered arrows:
 | EventLoop | `mgr.Add(eventLoop)` | `monitor.go` select | Batch order; tree; GateTree access |
 | Status worker | `statusUpdater.Start` once | `status.go` | Executes prepared status writes serially |
 | Result collector | `applyResultsOnce.Do` in first batch | `batch.go` | Receives results, queues them, pings `resultsReady` |
+| Port retry timer | `schedulePortRetry` in the batch goroutine | one-shot `time.AfterFunc` | Only pings `resultsReady`; the retry itself runs in the next batch |
 | APPLIER (applier)                                                                             |
 | APPLIER (applier)                                                                             |
 | Pending-removal timer | `AppManager.Run` | 1 minute ticker | Only pings `applyLoop.wakeUp`; the retry itself runs on the worker |
@@ -112,7 +117,7 @@ locking the tree.
 | `eventCh` | 0 | reconcilers -> EventLoop | sender blocks (controller-runtime) |
 | `TransferHaproxyConfChannel` | 100 | batch goroutine -> APPLIER (applier) receive loop | batch send blocks until enqueue, selected with `ctx.Done()` |
 | `ApplyResultChannel` | 64 | APPLIER (applier) worker -> result collector | it drops the oldest result, never blocks the apply |
-| `resultsReady` | 1 | result collector -> EventLoop | ping dropped (coalesced) |
+| `resultsReady` | 1 | result collector, Gateway Service port retry timer -> EventLoop | ping dropped (coalesced) |
 | `pendingResults` | unbounded slice, mutex | collector -> batch goroutine | drained at the end of every batch |
 | `applyLoop.wake` | 1 | receive loop / timer -> worker | ping dropped (coalesced) |
 | `statusUpdater.updates` | 50 | batch goroutine -> status worker | batch discarded with a warning |
@@ -151,8 +156,9 @@ later **pulls** that slice while running a batch. Batches never overlap — the
 loop's `handling` flag and `handlingDone` handshake serialize them — so the
 GateTree always has one owner and needs no lock around it.
 
-`resultsReady` is only a doorbell: "there is at least one result to drain; run a
-batch now instead of waiting for the sync period." It coalesces (capacity 1):
+`resultsReady` is only a doorbell: "there is at least one result to drain or a
+Gateway Service port retry is due; run a batch now instead of waiting for the
+sync period." It coalesces (capacity 1):
 ten results queued while a batch runs still produce one pending ping, and the
 batch drains all ten.
 
@@ -175,7 +181,7 @@ wakes the GATE EventLoop; `wake` wakes the APPLIER (applier) worker.
 
 | Doorbell | Producer | Consumer | Meaning |
 |---|---|---|---|
-| `resultsReady` (cap 1) | result collector | Gate EventLoop | "a result is queued; run a batch" |
+| `resultsReady` (cap 1) | result collector, Gateway Service port retry timer | Gate EventLoop | "a result is queued or a Service port publish must be retried; run a batch" |
 | `applyLoop.wake` (cap 1) | APPLIER (applier) receive loop, pending-removal timer | APPLIER (applier) worker | "state changed; re-read the queue" |
 
 ## Flow 1: computing the diff (Gate)
@@ -199,7 +205,8 @@ EventLoop                eventHandlerImpl        APPLIER (applier)
    |                            | PrepareStatusUpdate -> status  |
    |                            |   queue (cycle status)         |
    |                            | send diff -------------------->| enqueue
-   |                            | drainApplyResults -> status    |
+   |                            | syncServicePortsAndFeedback    |
+   |                            |   -> applyBatchFeedback/status |
    |<---------------------------| return                         |
 ```
 
@@ -326,10 +333,15 @@ APPLIER (applier) worker             batch goroutine
      |                                    | ready ping |
      |                                    +----------->|
      |                                                 | batch end:
-     |                                                 | drainApplyResults
+     |                                                 | syncServicePortsAndFeedback
+     |                                                 |   reconcile Service ports
+     |                                                 |   applyBatchFeedback
      |                                                 |   for each result in order:
-     |                                                 |     stamp tree conditions
-     |                                                 |     union owners
+     |                                                 |     filter live owners, stamp tree
+     |                                                 |     conditions, union owners
+     |                                                 |   replay remembered outcomes on
+     |                                                 |     publication change
+     |                                                 |   enforce confirmed port holds
      |                                                 |   one policy status dispatch
      |                                                 |   one feedback dispatch
      |                                                 v
@@ -343,9 +355,41 @@ Results are advisory. Nothing in the diff computation reads them; a late result
 can neither replay nor drop a set. Draining happens on the batch goroutine so
 the GateTree has a single owner.
 
+The batch also reconciles the ports of the HUG Service(s) against the active
+VirtualListeners (`k8s/gate/hugservice`) before draining results. A listener
+cannot be newly reported Programmed=True while its Service port is not
+published: the feedback reports Programmed=False with Reason PortNotPublished
+and the Service error in the message, not Pending. Programmed=Unknown is what asks the frontend builder to reprogram an
+unchanged frontend, which would loop while a Service failure persists. A failed
+Service patch or list (or a patch failure that leaves no listener port missing,
+such as a failed stale-port removal) arms a backoff timer that pings
+`resultsReady` (200 ms doubling to a 5 s cap), so the port is retried without
+waiting for an unrelated event; a permanent API error (Invalid, BadRequest, or
+a reserved-port collision) does not arm a retry, while authorization failures
+stay retryable, and repeated retry errors are logged once at Error per failure
+class then at Debug. A feedback status write dropped by a full status queue
+re-arms the wake-up and is retried on the next batch. A transient list failure keeps an already
+Programmed=True listener at the same generation (when applyErr is nil), while a
+confirmed missing port downgrades it. Every batch prunes deleted or recreated resources (UID or lower
+generation) from the last apply outcomes (`appliedOutcomes`); when the
+unpublished-port map changes, the batch re-stamps all remembered outcomes and
+republishes feedback, so a port delivered by the retry makes its listener
+Programmed without another apply. Replays skip listeners whose condition is
+Unknown (Reason Pending) at the outcome's generation (a newer configuration
+cycle is waiting for its own apply result); a preserved Programmed=True listener
+with no remembered outcome is downgraded by a confirmed missing port and its
+preserved success is remembered for recovery. Confirmed holds are re-enforced on every batch and
+before the ordinary status snapshot, so a listener rebuild that restores a
+preserved Programmed=True cannot outlive an unchanged publication failure.
+
 The result payload carries `AttemptID` (logs only), `Err` (the attempt outcome),
-`ObservedGenerationsByOwner`, `VirtualListenerNamesWithFrontendPolicy` and
-`FrontendPolicyGenerations`. New fields on `HaproxyConfDiffs` or
+`ObservedGenerationsByOwner`, `ObservedUIDsByOwner`,
+`VirtualListenerNamesWithFrontendPolicy` and `FrontendPolicyGenerations`. The
+handler filters result owners against the live resource (existence, generation,
+and UID when present) before stamping listener conditions, so an in-flight
+result for a deleted or recreated resource cannot stamp its replacement. A
+valid ListenerSet entry reported PortNotPublished is counted as pending in the
+ListenerSet roll-up, not as refused. New fields on `HaproxyConfDiffs` or
 `HaproxyConfResult` are changes to the Gate/applier contract and must be
 described in this document.
 
@@ -375,8 +419,10 @@ described in this document.
 | `WaitForApplyIdle` | yes, the calling test only | polls 10ms; 30s in `BaseSuite`, then test failure |
 
 A full `ApplyResultChannel` drops the oldest result: status is eventual and the
-next result carries the newer state. A full status queue discards a batch with a
-warning; the next cycle republishes.
+next result carries the newer state. A full status queue discards an ordinary
+snapshot batch with a warning and the next cycle republishes; a dropped
+feedback or policy-feedback dispatch re-arms the retry wake-up and is retried
+on the next batch.
 
 ## Shutdown and restart
 
@@ -426,6 +472,7 @@ The payload and result fields below are generated from the Go doc comments of
 
 - `Err` (`error`): Err is the attempt outcome: nil means the configuration was applied.
 - `ObservedGenerationsByOwner` (`ObservedGenerationsByOwner`): ObservedGenerationsByOwner is the declaring resource -> generation the attempt carried, so status can skip a spec that moved since.
+- `ObservedUIDsByOwner` (`map[ObservedOwner]types.UID`): ObservedUIDsByOwner is the declaring resource -> UID the attempt carried, so a result from a deleted and recreated resource is not applied to its replacement.
 - `FrontendPolicyGenerations` (`map[types.NamespacedName]int64`): FrontendPolicyGenerations is the policy generation each policy configuration decision was taken at, echoed for status staleness checks.
 - `VirtualListenerNamesWithFrontendPolicy` (`[]string`): VirtualListenerNamesWithFrontendPolicy names the VirtualListeners whose outcome this attempt decided, and the generations of the policies that selected them. A reload-only retry carries every policy-configured VirtualListener, because the reload re-checks the whole configuration.
 - `AttemptID` (`uint64`): AttemptID identifies the attempt in logs only.
@@ -463,3 +510,5 @@ assertions (keep `Eventually`).
 | Server reconciliation and pending removals | `hug/haproxy/servers.go` |
 | Reload recorder | `hug/reload/reload-mgr.go` |
 | Status preparation and patching | `k8s/gate/status/` |
+| Apply feedback and Programmed conditions | `k8s/gate/tree/gateway_feedback.go` |
+| Gateway Service port reconciliation | `k8s/gate/hugservice/hugservice.go` |

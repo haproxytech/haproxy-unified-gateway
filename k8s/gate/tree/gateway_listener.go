@@ -53,6 +53,9 @@ const (
 	OwnerKindListenerSet = contract.OwnerKindListenerSet
 )
 
+// VirtualListenerName identifies the VirtualListener a listener is attached to.
+type VirtualListenerName string
+
 // Listener is a listener of the merged list of a Gateway: either one declared in
 // the Gateway's own spec, or one contributed by an attached ListenerSet.
 //
@@ -101,7 +104,7 @@ type Listener struct {
 	// read through the accessors, and the checks must not have to ask.
 	OwnerKind gatewayv1.Kind
 	// VirtualListenerName is the virtual listener name that this listener is attached to, identified by its port and protocol category
-	VirtualListenerName string
+	VirtualListenerName VirtualListenerName
 	// Checks results
 	CheckRouteGroupKind CheckResult
 	CheckProtocol       CheckResult

@@ -33,7 +33,8 @@ import (
 // included: the Gateway for its own listeners, the ListenerSet for the entries
 // it contributed -- whose programmation is reported nowhere else, since the
 // periodic pass runs before the apply. The conditions must already have been
-// updated via GateTree.UpdateListenerProgrammedConditions before this is called.
+// updated via GateTree.UpdateListenerProgrammedConditions (or
+// ApplyConfirmedPortHolds) before this is called.
 //
 // The Gateway is published from the tree as a whole, not by patching only
 // Programmed on a read copy. A partial read-modify-write patch replaces the

@@ -77,7 +77,7 @@ go test -race ./hug/haproxy/... ./k8s/gate/handler/...
 
 - **Verifies:** `collectApplyResults` in `k8s/gate/handler/batch.go` only receives results, appends them to `pendingResults` under the mutex and rings `resultsReady`.
 - **Fails when:** the collector references any selector or calls anything outside the allowed queue operations; the error names the offending reference and line.
-- **To fix:** Keep the collector a minimal queueing loop; apply results to the tree on the batch goroutine during `drainApplyResults`.
+- **To fix:** Keep the collector a minimal queueing loop; apply results to the tree on the batch goroutine during `applyBatchFeedback`.
 - **Tests:** `TestCollectorCallsOnlyQueueOperations`
 - **Run:** `go test ./internal/archtest/...`
 
@@ -128,7 +128,7 @@ go test -race ./hug/haproxy/... ./k8s/gate/handler/...
   `contract` or `diffs` (and alias it from `tree` if the tree uses it too).
 - **`collectApplyResults references ...` / `calls ...`**: the result collector
   gained an operation outside its allowlist; move the work to
-  `drainApplyResults` on the batch goroutine.
+  `applyBatchFeedback` on the batch goroutine.
 - **`order: ...` panic** in `hug/haproxy` tests: the apply order broke one of
   the invariants in `apply-architecture.md` (files before commit, deletions and
   runtime/process work after it, reload last).
