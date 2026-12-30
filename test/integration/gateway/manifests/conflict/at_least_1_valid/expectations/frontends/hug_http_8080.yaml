@@ -197,5 +197,6 @@ metadata:
       e2e-tests-gateway/gateway:
         Generation: 1
         LinkID: hug
+        UID: <uid>
 mode: http
 name: hug_http_8080

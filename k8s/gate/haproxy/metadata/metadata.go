@@ -30,7 +30,7 @@ type (
 
 type K8sObjectInfo struct {
 	LinkID     string
-	UID        types.UID
+	UID        types.UID `json:"UID,omitempty"`
 	Generation int64
 }
 

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path"
@@ -35,6 +36,7 @@ import (
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions"
 	rc "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/conditions/routes"
 	futils "github.com/haproxytech/haproxy-unified-gateway/k8s/gate/fileutils"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/storage"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/status"
 	dto "github.com/prometheus/client_model/go"
@@ -591,11 +593,61 @@ func (b *BaseSuite) ExpectFrontends(ctx context.Context, expectationPath string,
 				diffs = cmp.Diff(expectedFrontend, *gotFrontend)
 				return false
 			}
+			// models.Frontend.Equal skips Metadata, so compare it separately.
+			if mdDiff := cmp.Diff(
+				normalizeMetadataForCompare(expectedFrontend.Metadata),
+				normalizeMetadataForCompare(gotFrontend.Metadata),
+			); mdDiff != "" {
+				diffs = "metadata diff:\n" + mdDiff
+				return false
+			}
 		}
 		return true
 	}) {
 		b.T().Fatalf("frontends diffs\n %v ", diffs)
 	}
+}
+
+// metadataUIDPlaceholder replaces an owner UID when comparing section metadata. A
+// Kubernetes UID is unique per created object, so a fixture cannot name the value a run
+// receives; every other metadata field is compared exactly.
+const metadataUIDPlaceholder = "<uid>"
+
+func normalizeMetadataForCompare(md map[string]any) map[string]any {
+	if md == nil {
+		return nil
+	}
+	normalized := maps.Clone(md)
+	hugRaw, ok := normalized[metadata.UnifiedGatewayMetaDataKey]
+	if !ok {
+		return normalized
+	}
+	hug, ok := hugRaw.(map[string]any)
+	if !ok {
+		return normalized
+	}
+	hug = maps.Clone(hug)
+	for kind, ownersRaw := range hug {
+		owners, ok := ownersRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		owners = maps.Clone(owners)
+		for ownerKey, fieldsRaw := range owners {
+			fields, ok := fieldsRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			fields = maps.Clone(fields)
+			if uid, ok := fields["UID"].(string); ok && uid != "" {
+				fields["UID"] = metadataUIDPlaceholder
+			}
+			owners[ownerKey] = fields
+		}
+		hug[kind] = owners
+	}
+	normalized[metadata.UnifiedGatewayMetaDataKey] = hug
+	return normalized
 }
 
 func (b *BaseSuite) FrontendFromManifest(manifestPath, manifestName string) *models.Frontend {
@@ -639,6 +691,14 @@ func (b *BaseSuite) ExpectBackends(ctx context.Context, expectationPath string, 
 			areSame := expectedBackend.Equal(*gotBackend)
 			if !areSame {
 				diffs = cmp.Diff(expectedBackend, *gotBackend)
+				return false
+			}
+			// models.Backend.Equal skips Metadata, so compare it separately.
+			if mdDiff := cmp.Diff(
+				normalizeMetadataForCompare(expectedBackend.Metadata),
+				normalizeMetadataForCompare(gotBackend.Metadata),
+			); mdDiff != "" {
+				diffs = "metadata diff:\n" + mdDiff
 				return false
 			}
 		}

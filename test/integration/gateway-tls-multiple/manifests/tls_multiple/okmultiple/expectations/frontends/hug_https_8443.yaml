@@ -201,5 +201,6 @@ metadata:
       e2e-tests-gateway-tls-multiple/gateway:
         Generation: 1
         LinkID: hug
+        UID: <uid>
 mode: http
 name: hug_https_8443

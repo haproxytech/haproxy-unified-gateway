@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	v3 "github.com/haproxytech/haproxy-unified-gateway/api/gate/v3"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/metadata"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/protocols"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
@@ -47,4 +48,28 @@ func TestFrontendMetaDataRecordsOwnerUID(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, float64(2), owner["Generation"])
 	require.Equal(t, "gw-uid", owner["UID"])
+}
+
+func TestFrontendMetaDataRecordsSelectedFrontendCRUID(t *testing.T) {
+	manager := metadata.NewManager(nil, &tree.ControllerStore{GateTree: &tree.GateTree{}}, "link")
+	vListener := tree.NewVirtualListener(protocols.ProtocolCategoryInsecure, 80)
+	vListener.FrontendPolicyAttachment = &tree.FrontendPolicyAttachment{
+		FrontendCR: &v3.Frontend{
+			Namespace: "ns", Name: "selected", Generation: 3, UID: "fe-uid",
+		},
+	}
+
+	md := manager.FrontendMetaData(vListener)
+	raw, err := json.Marshal(md)
+	require.NoError(t, err)
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal(raw, &parsed))
+	hug, ok := parsed["hug"].(map[string]any)
+	require.True(t, ok)
+	frontendOwners, ok := hug["Frontend"].(map[string]any)
+	require.True(t, ok)
+	owner, ok := frontendOwners["ns/selected"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(3), owner["Generation"])
+	require.Equal(t, "fe-uid", owner["UID"])
 }
