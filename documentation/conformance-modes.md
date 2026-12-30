@@ -79,8 +79,8 @@ test binary resolves the mode. The current nightly sets are:
 | `conformance-MR-GW-API-1_7_0` | `sequential` |
 | `conformance-GW-API-1_7_0` | `sequential` |
 | `conformance-flat-storage-GW-API-1_7_0` | `sequential-flat-storage` |
-| `conformance-parallel-GW-API-1_7_0` | `shared` |
-| `conformance-parallel-flat-storage-GW-API-1_7_0` | `shared-flat-storage` |
+| `conformance-shared-GW-API-1_7_0` | `shared` |
+| `conformance-shared-flat-storage-GW-API-1_7_0` | `shared-flat-storage` |
 
 ## Flat storage and the controller image
 

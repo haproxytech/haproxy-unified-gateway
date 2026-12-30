@@ -46,12 +46,12 @@ jobs:
 func TestLoadManifestReadsSetEnvAndForcedSkips(t *testing.T) {
 	manifest, err := loadManifest(writeManifest(t, `
 jobs:
-  - name: conformance-parallel-GW-API-1_7_0
+  - name: conformance-shared-GW-API-1_7_0
     stage: conformance-tests
     mode: shared
     when: schedule_nightly
     shards: 1
-    shard_label: parallel
+    shard_label: shared
     notify_on_failure: true
     env:
       HUG_TEST_NO_DEPLOYER: "1"
@@ -63,7 +63,7 @@ jobs:
 	assert.Equal(t, "shared", manifest.Jobs[0].Mode)
 	assert.Equal(t, map[string]string{"HUG_TEST_NO_DEPLOYER": "1"}, manifest.Jobs[0].Env)
 	assert.Equal(t, []string{"HTTPRouteMultipleGateways"}, manifest.Jobs[0].SkipTests)
-	assert.Equal(t, "parallel", manifest.Jobs[0].ShardLabel)
+	assert.Equal(t, "shared", manifest.Jobs[0].ShardLabel)
 	assert.True(t, manifest.Jobs[0].NotifyOnFailure)
 }
 

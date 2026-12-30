@@ -44,27 +44,27 @@ jobs:
     shard_label: flat-storage
     notify_on_failure: true
 
-  # The parallel run measures the shared model: one controller serves every
+  # The shared run measures the shared model: one controller serves every
   # Gateway and the suite's Parallel-marked tests overlap. HTTP only for now --
   # TLS needs the mixed-category port dispatch (the third frontend). One shard,
   # because the point is overlap inside one data plane, not spreading tests
   # across clusters. Nightly only: it is a signal, not an MR gate, so it stays
   # non-blocking and posts to Slack when it fails.
-  - name: conformance-parallel-GW-API-1_7_0
+  - name: conformance-shared-GW-API-1_7_0
     stage: conformance-tests
     mode: shared
     when: schedule_nightly
     shards: 1
     allow_failure: true
-    shard_label: parallel
+    shard_label: shared
     notify_on_failure: true
 
   # The same shared-mode run with flat map and certificate storage.
-  - name: conformance-parallel-flat-storage-GW-API-1_7_0
+  - name: conformance-shared-flat-storage-GW-API-1_7_0
     stage: conformance-tests
     mode: shared-flat-storage
     when: schedule_nightly
     shards: 1
     allow_failure: true
-    shard_label: parallel-flat-storage
+    shard_label: shared-flat-storage
     notify_on_failure: true

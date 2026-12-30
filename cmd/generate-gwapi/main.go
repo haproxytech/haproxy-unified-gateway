@@ -279,10 +279,15 @@ tests-GW-API-{{.CI}}:
   allow_failure: true
 {{- end}}
   retry: 2
-  needs: ["diff", "tidy"]
+  needs:
+    - job: diff
+      optional: true
+    - job: tidy
+      optional: true
   rules:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
     - if: "$CI_PROJECT_NAMESPACE != 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push'"
+    - if: $CI_PROJECT_NAMESPACE == 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_TAG == null
   stage: unit-tests
   image:
     name: $HAPROXY_REGISTRY_GO/haproxy-alpine:$HAPROXY_VERSION-go$GO_VERSION
@@ -312,10 +317,15 @@ tests-shared-GW-API-{{.CI}}:
   allow_failure: true
 {{- end}}
   retry: 2
-  needs: ["diff", "tidy"]
+  needs:
+    - job: diff
+      optional: true
+    - job: tidy
+      optional: true
   rules:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
     - if: "$CI_PROJECT_NAMESPACE != 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push'"
+    - if: $CI_PROJECT_NAMESPACE == 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_TAG == null
   stage: unit-tests
   image:
     name: $HAPROXY_REGISTRY_GO/haproxy-alpine:$HAPROXY_VERSION-go$GO_VERSION
@@ -344,7 +354,7 @@ tests-flat-storage-GW-API-{{.CI}}:
   retry: 2
   needs: []
   rules:
-    - if: $CI_PROJECT_NAMESPACE == 'haproxy-controller/community' && $CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_TAG == null
+    - if: $SCHEDULE_TYPE == 'nightly'
   stage: unit-tests
   image:
     name: $HAPROXY_REGISTRY_GO/haproxy-alpine:$HAPROXY_VERSION-go$GO_VERSION
@@ -356,7 +366,41 @@ tests-flat-storage-GW-API-{{.CI}}:
   before_script:
     - export PATH=$PATH:/root/go/bin
   script:
-    - GWAPI_VERSION={{.Short}} task test-flat-storage PARALLEL=8
+    # The shared data plane suite runs as its own job, in parallel with this one.
+    - PKG=$(go list ./... | grep -v '/test/integration/shared$' | paste -sd ' ' -)
+    - GWAPI_VERSION={{.Short}} task test-flat-storage PKG="$PKG" PARALLEL=8
+  after_script:
+    - |
+      if [ "$CI_JOB_STATUS" == "failed" ]; then
+        go run ./cmd/conformance-notify || true
+      fi
+  artifacts:
+    when: always
+    paths:
+      - junit-report.xml
+    reports:
+      junit: junit-report.xml
+{{end -}}{{with last .}}
+tests-shared-flat-storage-GW-API-{{.CI}}:
+  allow_failure: true
+  retry: 2
+  needs: []
+  rules:
+    - if: $SCHEDULE_TYPE == 'nightly'
+  stage: unit-tests
+  image:
+    name: $HAPROXY_REGISTRY_GO/haproxy-alpine:$HAPROXY_VERSION-go$GO_VERSION
+    entrypoint: [""]
+  tags:
+    - go
+  variables:
+    METRICS_SAMPLE_ENABLED: "0"
+  before_script:
+    - export PATH=$PATH:/root/go/bin
+  script:
+    # One package: tests already run sequentially, and SEQUENTIAL would pass
+    # -p 1, serializing the whole dependency build as well.
+    - GWAPI_VERSION={{.Short}} task test-flat-storage PKG=./test/integration/shared PARALLEL=8
   after_script:
     - |
       if [ "$CI_JOB_STATUS" == "failed" ]; then
