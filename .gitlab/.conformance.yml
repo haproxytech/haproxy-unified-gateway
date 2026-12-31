@@ -5,6 +5,7 @@
   allow_failure: false
   # One retry per shard: a flaky test now fails the MR from six independent
   # runs instead of one, and HTTPRouteMultipleGateways is a known flake.
+  # The after_script notification below waits until this retry is spent.
   retry: 1
   image: $HAPROXY_REGISTRY_GO/docker:$DOCKER_VERSION-go$GO_VERSION
   services:
@@ -59,8 +60,11 @@
     - task conformance-collect-debug-mr || true
     # Only the sets that ask for it (the nightly shared-mode run) post a failure
     # notice; the per-Gateway sets report through the nightly diff instead.
+    # after_script runs on every attempt, so only notify once the retry is spent:
+    # CI_JOB_RETRY_COUNT is 0 on the first attempt and 1 after the retry above,
+    # so a failed first attempt that the retry fixes stays silent.
     - |
-      if [ "$CI_JOB_STATUS" = "failed" ] && [ "$CONFORMANCE_NOTIFY_ON_FAILURE" = "1" ]; then
+      if [ "$CI_JOB_STATUS" = "failed" ] && [ "$CONFORMANCE_NOTIFY_ON_FAILURE" = "1" ] && [ "${CI_JOB_RETRY_COUNT:-0}" -ge 1 ]; then
         go run ./cmd/conformance-notify || true
       fi
     - task kind-delete
