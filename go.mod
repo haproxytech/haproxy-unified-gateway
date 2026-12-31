@@ -5,14 +5,14 @@ go 1.27.0
 require (
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/go-logr/logr v1.4.4
-	github.com/go-openapi/strfmt v0.29.0
+	github.com/go-openapi/strfmt v0.30.0
 	github.com/google/go-cmp v0.7.0
 	github.com/google/renameio/v2 v2.0.2
 	github.com/haproxytech/client-native/v6 v6.4.9
 	github.com/imdario/mergo v0.3.16
 	github.com/joho/godotenv v1.5.1
 	github.com/lmittmann/tint v1.2.1
-	github.com/onsi/gomega v1.47.6
+	github.com/onsi/gomega v1.47.7
 	github.com/peterbourgon/ff/v4 v4.0.0-beta.1
 	github.com/phuslu/log v1.0.140
 	github.com/prometheus/client_golang v1.25.0
@@ -52,11 +52,11 @@ require (
 	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-logr/zapr v1.3.0 // indirect
-	github.com/go-openapi/analysis v1.1.1 // indirect
+	github.com/go-openapi/analysis v1.1.2 // indirect
 	github.com/go-openapi/core/json v0.0.5 // indirect
 	github.com/go-openapi/errors v0.23.0 // indirect
 	github.com/go-openapi/go-yaml v0.1.0 // indirect
-	github.com/go-openapi/jsonpointer v1.0.5 // indirect
+	github.com/go-openapi/jsonpointer v1.0.6 // indirect
 	github.com/go-openapi/jsonreference v1.0.5 // indirect
 	github.com/go-openapi/loads v0.27.1 // indirect
 	github.com/go-openapi/spec v1.0.5 // indirect
@@ -72,7 +72,7 @@ require (
 	github.com/go-openapi/swag/stringutils v0.31.0 // indirect
 	github.com/go-openapi/swag/typeutils v0.31.0 // indirect
 	github.com/go-openapi/swag/yamlutils v0.31.0 // indirect
-	github.com/go-openapi/validate v1.2.1 // indirect
+	github.com/go-openapi/validate v1.2.3 // indirect
 	github.com/go-viper/mapstructure/v2 v2.6.0 // indirect
 	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/google/gnostic-models v0.7.3 // indirect
