@@ -45,6 +45,11 @@ func ToHAProxyRules(httpFilters []gatewayv1.HTTPRouteFilter, matchPrefix string)
 	if ValidateFilters(httpFilters, matchPrefix) != nil {
 		return result
 	}
+	// A trailing "/" of the matched prefix is ignored, as in the route maps:
+	// "/foo/" matches and is replaced like "/foo". The root prefix stays "/".
+	if trimmed := strings.TrimRight(matchPrefix, "/"); trimmed != "" {
+		matchPrefix = trimmed
+	}
 	for _, filter := range httpFilters {
 		switch filter.Type {
 		case gatewayv1.HTTPRouteFilterRequestHeaderModifier:
@@ -455,6 +460,13 @@ func requestRedirectRules(f *gatewayv1.HTTPRequestRedirectFilter, matchPrefix st
 			}
 		}
 		escapedPrefix := regexEscapePath(matchPrefix)
+		if replacement == "" {
+			// The separator is replaced too, so that a request for exactly the
+			// prefix is redirected to "/" and not to an empty path.
+			return models.HTTPRequestRules{
+				redirect(fmt.Sprintf("%s%%[path,regsub(^%s/?,/)]", pfx, escapedPrefix), "", ""),
+			}
+		}
 		return models.HTTPRequestRules{
 			redirect(fmt.Sprintf("%s%%[path,regsub(^%s,%s)]",
 				pfx, escapedPrefix, replacement), "", ""),
