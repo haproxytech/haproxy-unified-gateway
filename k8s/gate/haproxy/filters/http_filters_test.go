@@ -492,6 +492,42 @@ func TestURLRewriteRules(t *testing.T) {
 	}
 }
 
+// The Gateway API ignores a trailing "/" of the matched prefix, so "/foo/" must
+// give the same rules as "/foo".
+func TestReplacePrefixMatchIgnoresTrailingSlash(t *testing.T) {
+	tests := []struct {
+		name         string
+		matchPrefix  string
+		replacement  string
+		wantRewrite  [][2]string // path regex and replacement of each rule
+		wantRedirect string
+	}{
+		{"no trailing slash", "/foo", "/xyz", [][2]string{{"^/foo(/.*)?$", "/xyz\\1"}}, "%[path,regsub(^/foo,/xyz)]"},
+		{"trailing slash", "/foo/", "/xyz", [][2]string{{"^/foo(/.*)?$", "/xyz\\1"}}, "%[path,regsub(^/foo,/xyz)]"},
+		{"trailing slash on both", "/foo/", "/xyz/", [][2]string{{"^/foo(/.*)?$", "/xyz\\1"}}, "%[path,regsub(^/foo,/xyz)]"},
+		{"two segments", "/foo/bar/", "/xyz", [][2]string{{"^/foo/bar(/.*)?$", "/xyz\\1"}}, "%[path,regsub(^/foo/bar,/xyz)]"},
+		{"shortest prefix", "/f/", "/xyz", [][2]string{{"^/f(/.*)?$", "/xyz\\1"}}, "%[path,regsub(^/f,/xyz)]"},
+		{"strip the prefix", "/foo", "/", [][2]string{{"^/foo$", "/"}, {"^/foo(/.*)?$", "\\1"}}, "%[path,regsub(^/foo/?,/)]"},
+		{"strip the prefix with a trailing slash", "/foo/", "/", [][2]string{{"^/foo$", "/"}, {"^/foo(/.*)?$", "\\1"}}, "%[path,regsub(^/foo/?,/)]"},
+		{"empty replacement", "/foo/", "", [][2]string{{"^/foo$", "/"}, {"^/foo(/.*)?$", "\\1"}}, "%[path,regsub(^/foo/?,/)]"},
+		{"root prefix", "/", "/", nil, "%[path]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotRewrite [][2]string
+			for _, rule := range ToHAProxyRules(rewriteFilter(prefixPath(tc.replacement)), tc.matchPrefix).HTTPRequestRules {
+				gotRewrite = append(gotRewrite, [2]string{rule.PathMatch, rule.PathFmt})
+			}
+			assert.Equal(t, tc.wantRewrite, gotRewrite)
+
+			path := prefixPath(tc.replacement)
+			redirect := ToHAProxyRules(redirectFilter(gatewayv1.HTTPRequestRedirectFilter{Path: &path}), tc.matchPrefix)
+			require.Len(t, redirect.RedirectRules, 1)
+			assert.Equal(t, tc.wantRedirect, redirect.RedirectRules[0].RedirValue)
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ToHAProxyRules — integration of filter pipeline
 // ---------------------------------------------------------------------------
