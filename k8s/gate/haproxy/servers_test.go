@@ -17,9 +17,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/haproxy/templates"
+	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/index"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/store"
 	"github.com/haproxytech/haproxy-unified-gateway/k8s/gate/tree"
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func newTestServersMgr(namespace, name string, ports []corev1.ServicePort) *HaproxyConfMgrImpl {
@@ -128,8 +131,9 @@ func TestGetServersForBackendNamedTargetPort(t *testing.T) {
 			mgr := newTestServersMgr(svcKey.Namespace, svcKey.Name, tt.svcPorts)
 
 			svcEndpoints := SvcEndpoints{
-				discoveryV1.AddressTypeIPv4: {
-					ports: tt.epsPorts,
+				{
+					addressType: discoveryV1.AddressTypeIPv4,
+					ports:       tt.epsPorts,
 					endpoints: []discoveryV1.Endpoint{
 						{Addresses: []string{"10.42.27.226"}},
 					},
@@ -148,6 +152,126 @@ func TestGetServersForBackendNamedTargetPort(t *testing.T) {
 				if got != tt.expectedAddrPort {
 					t.Errorf("expected server %s, got %s", tt.expectedAddrPort, got)
 				}
+			}
+		})
+	}
+}
+
+// A named targetPort can resolve to different numbers on different Pods: the
+// EndpointSlices of the Service then carry one port number each, and every
+// address must keep the number of its own slice.
+func TestServersUseThePortOfTheirEndpointSlice(t *testing.T) {
+	svcKey := client.ObjectKey{Namespace: "default", Name: "echo"}
+	endpointSlice := func(name string, addressType discoveryV1.AddressType, port int32, ready bool, addresses ...string) *discoveryV1.EndpointSlice {
+		eps := &discoveryV1.EndpointSlice{
+			AddressType: addressType,
+			Ports:       []discoveryV1.EndpointPort{{Name: new("http"), Protocol: new(corev1.ProtocolTCP), Port: new(port)}},
+		}
+		eps.Namespace, eps.Name = svcKey.Namespace, name
+		eps.Labels = map[string]string{discoveryV1.LabelServiceName: svcKey.Name}
+		for _, address := range addresses {
+			eps.Endpoints = append(eps.Endpoints, discoveryV1.Endpoint{
+				Addresses:  []string{address},
+				Conditions: discoveryV1.EndpointConditions{Ready: new(ready)},
+			})
+		}
+		return eps
+	}
+	otherPort := endpointSlice("echo-c", discoveryV1.AddressTypeIPv4, 7070, true, "10.0.0.3")
+	otherPort.Ports[0].Name = new("metrics")
+
+	tests := []struct {
+		name        string
+		slices      []client.Object
+		disableIPv6 bool
+		want        []string
+	}{
+		{name: "no slice gives no server"},
+		{
+			name: "one port number in two slices",
+			slices: []client.Object{
+				endpointSlice("echo-a", discoveryV1.AddressTypeIPv4, 8080, true, "10.0.0.1"),
+				endpointSlice("echo-b", discoveryV1.AddressTypeIPv4, 8080, true, "10.0.0.2"),
+			},
+			want: []string{"10.0.0.1:8080", "10.0.0.2:8080"},
+		},
+		{
+			name: "two port numbers in two slices",
+			slices: []client.Object{
+				endpointSlice("echo-a", discoveryV1.AddressTypeIPv4, 8080, true, "10.0.0.1"),
+				endpointSlice("echo-b", discoveryV1.AddressTypeIPv4, 9090, true, "10.0.0.2"),
+			},
+			want: []string{"10.0.0.1:8080", "10.0.0.2:9090"},
+		},
+		{
+			name: "a slice without ready endpoints does not lend its port",
+			slices: []client.Object{
+				endpointSlice("echo-a", discoveryV1.AddressTypeIPv4, 8080, false, "10.0.0.1"),
+				endpointSlice("echo-b", discoveryV1.AddressTypeIPv4, 9090, true, "10.0.0.2"),
+			},
+			want: []string{"10.0.0.2:9090"},
+		},
+		{
+			name: "a slice without the Service port gives no server",
+			slices: []client.Object{
+				endpointSlice("echo-b", discoveryV1.AddressTypeIPv4, 9090, true, "10.0.0.2"),
+				otherPort,
+			},
+			want: []string{"10.0.0.2:9090"},
+		},
+		{
+			name: "an address listed in two slices gives one server",
+			slices: []client.Object{
+				endpointSlice("echo-a", discoveryV1.AddressTypeIPv4, 8080, true, "10.0.0.1"),
+				endpointSlice("echo-b", discoveryV1.AddressTypeIPv4, 8080, true, "10.0.0.1"),
+			},
+			want: []string{"10.0.0.1:8080"},
+		},
+		{
+			name: "both address families",
+			slices: []client.Object{
+				endpointSlice("echo-a", discoveryV1.AddressTypeIPv4, 8080, true, "10.0.0.1"),
+				endpointSlice("echo-b", discoveryV1.AddressTypeIPv6, 9090, true, "fd00::1"),
+			},
+			want: []string{"10.0.0.1:8080", "fd00::1:9090"},
+		},
+		{
+			name: "a disabled address family is skipped",
+			slices: []client.Object{
+				endpointSlice("echo-a", discoveryV1.AddressTypeIPv4, 8080, true, "10.0.0.1"),
+				endpointSlice("echo-b", discoveryV1.AddressTypeIPv6, 9090, true, "fd00::1"),
+			},
+			disableIPv6: true,
+			want:        []string{"10.0.0.1:8080"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := newTestServersMgr(svcKey.Namespace, svcKey.Name, []corev1.ServicePort{
+				{Name: "http", Port: 80, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromString("web")},
+			})
+			mgr.params.HaproxyConfParams.DisableIPv6 = tt.disableIPv6
+			mgr.k8sClient = fake.NewClientBuilder().
+				WithObjects(tt.slices...).
+				WithIndex(&discoveryV1.EndpointSlice{}, index.EndpointSliceServiceNameIndexField, index.ServiceNameIndexFunc(mgr.logger)).
+				Build()
+
+			svcEndpoints, err := mgr.getSvcEndpoints(t.Context(), svcKey)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			servers, err := mgr.getServersForBackend(svcKey, BackendPort{backendName: "be", svcPort: 80}, svcEndpoints)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var got []string
+			for _, server := range servers {
+				got = append(got, fmt.Sprintf("%s:%d", server.Address, *server.Port))
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("expected servers %v, got %v", tt.want, got)
 			}
 		})
 	}

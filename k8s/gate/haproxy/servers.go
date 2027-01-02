@@ -34,9 +34,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// SvcEndpoints describes endpoints of a service port
-// map[discoveryV1.AddressType]map[port]map[address]
-type SvcEndpoints map[discoveryV1.AddressType]Endpoints
+// SvcEndpoints describes the endpoints of a service, one entry per EndpointSlice.
+// Each EndpointSlice has its own ports: a named targetPort can resolve to
+// different port numbers on different Pods of the same Service.
+type SvcEndpoints []Endpoints
 
 // BackendPort is used to store both a backend name and the Service Port (not the target Port)
 type BackendPort struct {
@@ -45,8 +46,9 @@ type BackendPort struct {
 }
 
 type Endpoints struct {
-	endpoints []discoveryV1.Endpoint
-	ports     []discoveryV1.EndpointPort
+	addressType discoveryV1.AddressType
+	endpoints   []discoveryV1.Endpoint
+	ports       []discoveryV1.EndpointPort
 }
 
 // HashSHA1 returns the SHA-1 hash of a string in hexadecimal
@@ -137,7 +139,7 @@ func (b *HaproxyConfMgrImpl) processEndpointSlices(ctx context.Context) error {
 // getServersForBackend builds the list of models.Servers for a given backend
 // - svcKey is the Service object key
 // - be contains the backend name and the service port
-// - svcEndpoints contains the list of endpoint for this service (already organized as a map)
+// - svcEndpoints contains the list of endpoint for this service (one entry per EndpointSlice)
 // It will first match the Service Port with the EndpointSlice port (by Service port name) and use the endpoints
 // of this port. The endpoint port number already holds the resolved targetPort.
 // It also consider the haproxy configuration: DisableIPv4 or DisableIPv6 to discard IPv4/IPv6 as required.
@@ -170,8 +172,8 @@ func (b *HaproxyConfMgrImpl) getServersForBackend(svcKey client.ObjectKey, be Ba
 		return nil, fmt.Errorf("no Port found on Service %s matching Port %d", svcKey.String(), bePort)
 	}
 
-	for addressType, endpointsForAddressType := range svcEndpoints {
-		switch addressType {
+	for _, sliceEndpoints := range svcEndpoints {
+		switch sliceEndpoints.addressType {
 		case discoveryV1.AddressTypeIPv4:
 			if b.params.HaproxyConfParams.DisableIPv4 {
 				continue
@@ -186,7 +188,7 @@ func (b *HaproxyConfMgrImpl) getServersForBackend(svcKey client.ObjectKey, be Ba
 		// The endpoint port number is the targetPort resolved by Kubernetes.
 		foundPort := false
 		var serverPort int32
-		for _, epPort := range endpointsForAddressType.ports {
+		for _, epPort := range sliceEndpoints.ports {
 			epPortName := ""
 			if epPort.Name != nil {
 				epPortName = *epPort.Name
@@ -203,7 +205,7 @@ func (b *HaproxyConfMgrImpl) getServersForBackend(svcKey client.ObjectKey, be Ba
 			continue
 		}
 
-		for _, eps := range endpointsForAddressType.endpoints {
+		for _, eps := range sliceEndpoints.endpoints {
 			for _, address := range eps.Addresses {
 				// Compute the server Name
 				serverName, err := b.getServerName(address, serverPort)
@@ -248,34 +250,19 @@ func (b *HaproxyConfMgrImpl) getSvcEndpoints(ctx context.Context, svcKey client.
 
 	// Build Endpoints from EndpointSlice
 	for _, eps := range endpointSliceList.Items {
-		// if svcEndpoints[eps.AddressType] == nil {
-		// 	svcEndpoints[eps.AddressType] = make(map[Endpoints])
-		// }
-
-		epsForAddressType, ok := svcEndpoints[eps.AddressType]
-		if !ok {
-			svcEndpoints[eps.AddressType] = Endpoints{
-				endpoints: make([]discoveryV1.Endpoint, 0),
-				ports:     make([]discoveryV1.EndpointPort, 0),
-			}
-		}
-
-		// Ports
-		p := epsForAddressType.ports
-		p = append(p, eps.Ports...)
-
-		// Endpoints
-		e := epsForAddressType.endpoints
 		// Filter the one that are ready only
+		endpoints := make([]discoveryV1.Endpoint, 0, len(eps.Endpoints))
 		for _, ep := range eps.Endpoints {
 			if ep.Conditions.Ready == nil || !*ep.Conditions.Ready {
 				continue
 			}
-			e = append(e, ep)
+			endpoints = append(endpoints, ep)
 		}
-		epsForAddressType.endpoints = e
-		epsForAddressType.ports = p
-		svcEndpoints[eps.AddressType] = epsForAddressType
+		svcEndpoints = append(svcEndpoints, Endpoints{
+			addressType: eps.AddressType,
+			endpoints:   endpoints,
+			ports:       eps.Ports,
+		})
 	}
 
 	return svcEndpoints, err
